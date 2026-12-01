@@ -184,11 +184,14 @@ meta/SUBMODULES-uncovered.txt
                        present only when something is missing — names every submodule
                        that did NOT land (non-GitHub host, no pin, download failure)
 meta/DEPS.tsv          component | manifest | ecosystem | name | version | dir | status
+                       (status=vendored: an in-tree vendor/ copy, nothing fetched)
 meta/DEPS-uncovered.txt
                        present only when something is missing — names every dep
                        ref that did NOT land, plus manifests that carry no pinned
                        versions (an unpinned requirements.txt has no one right
                        answer to fetch)
+meta/sbom.cdx.json     CycloneDX 1.5 SBOM of the same rows (PURLs), for offline
+                       scanners: osv-scanner --sbom meta/sbom.cdx.json
 git/INDEX.tsv                     dir | repo | ref | version | components — reverse index.
                                   git/ dirs are named after the first operator seen
                                   for a (repo, ref) key; deduped operators share a dir.

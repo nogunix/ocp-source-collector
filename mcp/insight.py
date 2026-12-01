@@ -328,18 +328,31 @@ def find_dependency_users(name: str, version_constraint: str = "", version: str 
         if not _satisfies(c[4], version_constraint):
             continue
         mt, product, unit = owner[path]
+        status = c[6] if len(c) > 6 else ""
+        vendored = status == "vendored"
         selected = None
-        if c[2] == "go" and c[1].endswith("go.sum"):
+        if vendored and c[1].endswith("modules.txt"):
+            selected = True       # vendor/modules.txt lists only the compiled version
+        elif c[2] == "go" and c[1].endswith("go.sum"):
             req = _go_mod_requires(os.path.join(unit, "git", c[0], c[1][:-len("go.sum")] + "go.mod"))
             selected = (req.get(name) == c[4]) if req else None
             if selected is False and selected_only:
                 continue
         versions[c[4]] = versions.get(c[4], 0) + 1
-        dep_dir = os.path.join(unit, "deps", c[5]) if len(c) > 5 and c[5] else None
+        if vendored:
+            # in-tree copy: <tree>/<dir of manifest>/vendor/<module or crate>
+            base = os.path.join(unit, "git", c[0], os.path.dirname(c[1]))
+            if os.path.basename(base) != "vendor":
+                base = os.path.join(base, "vendor")
+            dep_dir = next((d for d in (os.path.join(base, name),
+                                        os.path.join(base, f"{name}-{c[4]}"))
+                            if os.path.isdir(d)), None)
+        else:
+            dep_dir = os.path.join(unit, "deps", c[5]) if len(c) > 5 and c[5] else None
         hits.append({**_where(mt, product), "component": c[0], "manifest": c[1],
                      "ecosystem": c[2], "dep_version": c[4], "selected": selected,
                      "dep_source": dep_dir if dep_dir and os.path.isdir(dep_dir) else None,
-                     "status": c[6] if len(c) > 6 else ""})
+                     "status": status})
     hits.sort(key=lambda h: (h["phase"], _vkey(h["version"] or "0"), h["product"] or "",
                              h["component"], _vkey(h["dep_version"])))
     by_release: dict[str, set] = {}
@@ -362,7 +375,9 @@ def find_dependency_users(name: str, version_constraint: str = "", version: str 
         "note": ("rows come from meta/DEPS.tsv: the lockfiles of the SHIPPED source. Go rows "
                  "are go.sum, which lists every version in the module graph -- 'selected' "
                  "says whether go.mod actually requires that version (None: no go.mod / not Go); "
-                 "pass selected_only=True for CVE impact. A dependency fetched at build time "
+                 "pass selected_only=True for CVE impact. status=vendored rows are in-tree "
+                 "vendor/ copies (vendor/modules.txt: always selected), listed in caskets "
+                 "built after 2026-12; older caskets omit vendored trees. A dependency fetched at build time "
                  "outside a lockfile is not seen"),
     }
 

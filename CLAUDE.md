@@ -20,7 +20,7 @@ read as sequential A/B instead of A/C) — see README.md's "What gets collected"
 
 Three supplementary collection layers run on the STAGE tree (one implementation serves all phases):
 
-- **Dependency sources** (`scripts/collect-deps.py`, `scripts/deplib.py`): Go/Rust/Node/Python dependency archives under `deps/`. See [operational pitfalls: dependency collection](docs/operational-pitfalls.md#dependency-collection) for cross-fs traps and resolver edge cases.
+- **Dependency sources** (`scripts/collect-deps.py`, `scripts/deplib.py`): Go/Rust/Node/Python dependency archives under `deps/`, plus `meta/DEPS.tsv` (vendored trees listed as `status=vendored`) and a CycloneDX `meta/sbom.cdx.json` (`scripts/sbomlib.py`). See [operational pitfalls: dependency collection](docs/operational-pitfalls.md#dependency-collection) for cross-fs traps and resolver edge cases.
 - **Submodule expansion** (`scripts/collect-submodules.py`, `scripts/submodulelib.py`): fills empty submodule dirs left by `git archive`. See [operational pitfalls: submodule collection](docs/operational-pitfalls.md#submodule-collection) for API limits and backfill decisions.
 - **Source index** (`scripts/build-source-index.py`): `INDEX.tsv` + `by-component/` + `by-repo/` symlink trees for dedup-name discovery.
 

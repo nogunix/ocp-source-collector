@@ -122,12 +122,14 @@ def srv(tmp_path, monkeypatch):
           "replace golang.org/x/crypto => golang.org/x/crypto v0.9.0\n"
           "replace (\n\tgolang.org/x/sys => golang.org/x/sys v0.2.0\n\tfoo => ../local\n)\n")
         os.makedirs(m / "deps/go/golang.org/x/net@v0.30.0")
+        os.makedirs(m / "git" / tree / "vendor/github.com/vend/mod")
         tsv(m / "meta/DEPS.tsv", [
             (tree, "go.sum", "go", "golang.org/x/net", "v0.30.0", "go/golang.org/x/net@v0.30.0", "ok"),
             (tree, "go.sum", "go", "golang.org/x/net", "v0.20.0", "", "failed:HTTPError"),
             (tree, "go.sum", "go", "golang.org/x/net-extra", "v0.1.0", "", "ok"),
             (tree, "tools/go.sum", "go", "golang.org/x/net", "v0.10.0", "", "ok"),   # no tools/go.mod
             (tree, "Cargo.lock", "crates", "golang.org/x/net", "1.0.0", "", "ok"),
+            (tree, "vendor/modules.txt", "go", "github.com/vend/mod", "v1.2.0", "-", "vendored"),
             ("short", "row"),
         ], header="# component\tmanifest\tecosystem\tname\tversion\tdir\tstatus")
 
@@ -323,6 +325,14 @@ def test_dependency_users(srv):
     ok = [h for h in r["hits"] if h["dep_version"] == "v0.30.0"][0]
     assert ok["dep_source"].endswith("golang.org/x/net@v0.30.0")
     assert r["components_per_release"] == {"a 4.20.28": 1, "a 4.20.35": 1}
+
+
+def test_dependency_users_vendored_row(srv):
+    r = ins.find_dependency_users("github.com/vend/mod", version="4.20")
+    assert r["count"] == 2
+    h = r["hits"][0]
+    assert h["status"] == "vendored" and h["selected"] is True
+    assert h["dep_source"].endswith("/vendor/github.com/vend/mod")
 
 
 def test_dependency_users_selected_only_and_limits(srv):
