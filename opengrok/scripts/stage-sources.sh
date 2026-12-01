@@ -61,6 +61,7 @@
 #
 set -euo pipefail
 
+ORIG_ARGS=("$@")
 PRUNE_INDEX=0
 EXPECTED_ORPHANS=""
 EXPECT_ORPHANS_SET=0
@@ -77,7 +78,7 @@ done
 
 # Writing under /srv requires root; re-exec via sudo if needed.
 if [ "$(id -u)" -ne 0 ]; then
-  exec sudo "$0" "$@"
+  exec sudo "$0" "${ORIG_ARGS[@]}"
 fi
 
 STAGE_DIR="${STAGE_DIR:-/srv/opengrok-src}"
@@ -444,6 +445,14 @@ if [ -z "$orphans" ]; then
   fi
   log "no orphaned index/xref under $DATA_DIR"
 elif [ "$PRUNE_INDEX" -eq 1 ]; then
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    case "$(basename "$d")" in
+      *,*) echo "ERROR: orphan basename contains comma: $(basename "$d")" >&2; exit 1 ;;
+    esac
+  done <<EOF
+$orphans
+EOF
   actual_norm=$(printf '%s' "$orphans" | while IFS= read -r d; do [ -n "$d" ] && basename "$d"; done | sort -u | paste -sd,)
   if [ "$EXPECT_ORPHANS_SET" -eq 1 ]; then
     expect_norm=$(printf '%s\n' "$EXPECTED_ORPHANS" | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd,)
@@ -459,6 +468,14 @@ elif [ "$PRUNE_INDEX" -eq 1 ]; then
   done
   log "orphaned index/xref pruned"
 else
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    case "$(basename "$d")" in
+      *,*) echo "ERROR: orphan basename contains comma: $(basename "$d")" >&2; exit 1 ;;
+    esac
+  done <<EOF
+$orphans
+EOF
   actual_norm=$(printf '%s' "$orphans" | while IFS= read -r d; do [ -n "$d" ] && basename "$d"; done | sort -u | paste -sd,)
   log "orphaned index/xref (no longer staged) — re-run with --prune-index to delete:"
   log "orphan projects: $actual_norm"

@@ -96,6 +96,15 @@ swap --phase a --unit 4.21 --entry-id 2
     || { bad "--entry-id mismatch aborts before mount"; echo "$OUT" | sed 's/^/       /'; }
 has "mount -o loop" && bad "--entry-id mismatch aborts before mount step" || pass "--entry-id mismatch aborts before mount step"
 
+TOKEN=$(awk '/^approval_token: /{print $2}' <<<"$(CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$SWAP" --phase a --unit 4.21)")
+swap --phase a --unit 4.21 --approval-token "$TOKEN"
+(( RC == 0 )) && pass "--approval-token matching latest staged succeeds" \
+    || { bad "--approval-token matching latest staged succeeds"; echo "$OUT" | sed 's/^/       /'; }
+
+swap --phase a --unit 4.21 --approval-token deadbeef0000
+{ (( RC != 0 )) && has "staged approval_token changed"; } && pass "--approval-token mismatch aborts before mount" \
+    || { bad "--approval-token mismatch aborts before mount"; echo "$OUT" | sed 's/^/       /'; }
+
 if (( fail )); then
     printf '\n%d test(s) failed\n' "$fail"; exit 1
 fi

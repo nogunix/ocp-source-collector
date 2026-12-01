@@ -26,19 +26,25 @@ JSON
 
 echo "# casket-cleanup.sh --entry-ids binding"
 OUT=$(CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$CLEANUP" 2>&1); RC=$?
-{ (( RC == 0 )) && grep -qF "candidate entry_ids: 1,2" <<<"$OUT"; } \
-    && pass "dry-run reports candidate entry_ids" \
-    || { bad "dry-run reports candidate entry_ids"; echo "$OUT" | sed 's/^/       /'; }
+TOKEN=$(awk '/^approval_token: /{print $2}' <<<"$OUT")
+{ (( RC == 0 )) && grep -qF "candidate entry_ids: 1,2" <<<"$OUT" && [[ -n "$TOKEN" ]]; } \
+    && pass "dry-run reports candidate entry_ids and approval_token" \
+    || { bad "dry-run reports candidate entry_ids and approval_token"; echo "$OUT" | sed 's/^/       /'; }
+
+OUT=$(CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$CLEANUP" --approval-token deadbeef0000 --apply 2>&1); RC=$?
+{ (( RC != 0 )) && grep -qF "cleanup approval_token changed" <<<"$OUT" && [[ -f "$TMP/hdd/1.sqfs.xz" && -f "$TMP/hdd/2.sqfs.xz" ]]; } \
+    && pass "mismatched --approval-token aborts before deleting anything" \
+    || { bad "mismatched --approval-token aborts before deleting anything"; echo "$OUT" | sed 's/^/       /'; }
 
 OUT=$(CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$CLEANUP" --entry-ids 1 --apply 2>&1); RC=$?
 { (( RC != 0 )) && grep -qF "cleanup candidates changed" <<<"$OUT" && [[ -f "$TMP/hdd/1.sqfs.xz" && -f "$TMP/hdd/2.sqfs.xz" ]]; } \
     && pass "mismatched --entry-ids aborts before deleting anything" \
     || { bad "mismatched --entry-ids aborts before deleting anything"; echo "$OUT" | sed 's/^/       /'; }
 
-OUT=$(CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$CLEANUP" --entry-ids 2,1 --apply 2>&1); RC=$?
+OUT=$(CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$CLEANUP" --entry-ids 2,1 --approval-token "$TOKEN" --apply 2>&1); RC=$?
 { (( RC == 0 )) && [[ ! -e "$TMP/hdd/1.sqfs.xz" && ! -e "$TMP/hdd/2.sqfs.xz" ]]; } \
-    && pass "matching --entry-ids deletes approved entries" \
-    || { bad "matching --entry-ids deletes approved entries"; echo "$OUT" | sed 's/^/       /'; }
+    && pass "matching --entry-ids and --approval-token deletes approved entries" \
+    || { bad "matching --entry-ids and --approval-token deletes approved entries"; echo "$OUT" | sed 's/^/       /'; }
 
 echo "# casket-build.sh --apply flock serialization"
 LOCK="$TMP/state/auto-update.lock"

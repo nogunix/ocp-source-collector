@@ -93,9 +93,9 @@ Because `b-operand` takes 5-8+ hours per minor, a host reboot or `SIGTERM` can i
    ```bash
    ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit>
    ```
-3. Apply with `sudo`, passing `--entry-id <id>` from the approved dry-run output so `--apply` aborts if a newer `staged` entry appeared in between (prompt the user if `sudo` asks for a password; if a partial swap fails mid-way, reconcile the actual mount against `registry.json` and confirm the retry still targets the approved `entry_id` / artifact before re-running):
+3. Apply with `sudo`, passing `--entry-id <id> --approval-token <token>` from the approved dry-run output so `--apply` aborts if the staged entry or artifact changed in between (prompt the user if `sudo` asks for a password; if a partial swap fails mid-way, reconcile the actual mount against `registry.json` and confirm the retry still targets the approved `entry_id` / artifact before re-running):
    ```bash
-   sudo ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit> --entry-id <id> --apply
+   sudo ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit> --entry-id <id> --approval-token <token> --apply
    ```
 4. **OpenGrok staging & orphan index pruning (two-step gate)**:
    `stage-sources.sh` has no preview mode and rebuilds the entire shared `/srv/opengrok-src` tree. Run it in two gated steps:
@@ -117,9 +117,9 @@ Because `b-operand` takes 5-8+ hours per minor, a host reboot or `SIGTERM` can i
    ```bash
    ./scripts/casket-cleanup.sh
    ```
-2. After approval (or when delegated), run with `--apply` and `--entry-ids` from the dry-run `candidate entry_ids:` line so only the approved entries are deleted:
+2. After approval (or when delegated), run with `--apply` and `--entry-ids` + `--approval-token` from the dry-run output so only the approved artifacts are deleted:
    ```bash
-   ./scripts/casket-cleanup.sh --entry-ids <id1,id2,...> --apply
+   ./scripts/casket-cleanup.sh --entry-ids <id1,id2,...> --approval-token <token> --apply
    ```
 
 ### Playbook E: Post-Work `handover.md` Update
