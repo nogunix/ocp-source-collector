@@ -76,6 +76,17 @@ if (( APPLY )) && [[ "$PHASE" != a-rpm ]] && ! ensure_github_token; then
     fi
 fi
 
+# Serialize --apply builds against casket-auto-update.sh and other manual
+# casket-build.sh runs using the same lock file. When invoked by
+# casket-auto-update.sh, CASKET_AUTO_UPDATE_LOCKED=1 is already held on fd 9.
+if (( APPLY )) && [[ "${CASKET_AUTO_UPDATE_LOCKED:-0}" != 1 ]]; then
+    require_cmd flock
+    LOCK_FILE="$CASKET_WORK/state/auto-update.lock"
+    mkdir -p "$(dirname "$LOCK_FILE")"
+    exec 8>"$LOCK_FILE"
+    flock -n 8 || die "another build or auto-update holds $LOCK_FILE; exiting"
+fi
+
 # Where the packaging script reports the path it actually wrote. casket-build
 # must NOT re-derive that name: both sides used `date -u`, but evaluated hours
 # apart, and a build that straddles a UTC midnight then looks for a file that

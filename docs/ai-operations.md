@@ -10,7 +10,7 @@ For script details, see [docs/operations.md](operations.md). For past incidents 
 | Category | Examples | AI Policy |
 |---|---|---|
 | **Read-only (Inspection & Triage)** | `casket-check.sh`, `registry.py list`, `casket-swap.sh` (dry-run), `casket-cleanup.sh` (dry-run), `systemctl status` / `is-active`, `journalctl`, `podman ps` / `logs`, `curl http://localhost:8080/` | **Autonomous** (no prior approval needed) |
-| **Non-destructive build (Create `staged` artifacts)** | `casket-build.sh --phase ... --unit ... --apply`, `casket-auto-update.sh --apply` | **Executable on request**. Before running, verify no auto-update is active (`systemctl --user is-active casket-auto-update.service casket-auto-update-operand.service` / `lslocks` showing `state/auto-update.lock` is not held) and check free disk space on `/` and `/mnt/hdd` |
+| **Non-destructive build (Create `staged` artifacts)** | `casket-build.sh --phase ... --unit ... --apply`, `casket-auto-update.sh --apply` | **Executable on request**. `casket-build.sh --apply` acquires the same exclusive lock on `state/auto-update.lock` as `casket-auto-update.sh` (exits immediately if held). Before running, also check free disk space on `/` and `/mnt/hdd` |
 | **Production swaps & deletions (Gated)** | `sudo ./scripts/casket-swap.sh ... --apply`, `./scripts/casket-cleanup.sh --apply`, `opengrok/scripts/stage-sources.sh [--prune-index]`, `opengrok/scripts/run-opengrok.sh`, deleting `phase-a-rpm/` workdirs or VMs | **Present dry-run output and get user confirmation first** (except when explicitly delegated; `stage-sources.sh --prune-index` always requires separate approval after showing the orphan list; prompt the user if `sudo` requires a password) |
 
 > **Prohibited**: Never hand-edit `state/registry.json` (always use `scripts/registry.py` or `casket-*.sh`).
@@ -93,9 +93,9 @@ Because `b-operand` takes 5-8+ hours per minor, a host reboot or `SIGTERM` can i
    ```bash
    ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit>
    ```
-3. Apply with `sudo` (prompt the user if `sudo` asks for a password; if a partial swap fails mid-way, reconcile the actual mount against `registry.json` and confirm the retry still targets the approved `entry_id` / artifact before re-running):
+3. Apply with `sudo`, passing `--entry-id <id> --approval-token <token>` from the approved dry-run output so `--apply` aborts if the staged entry or artifact changed in between (prompt the user if `sudo` asks for a password; if a partial swap fails mid-way, reconcile the actual mount against `registry.json` and confirm the retry still targets the approved `entry_id` / artifact before re-running):
    ```bash
-   sudo ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit> --apply
+   sudo ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit> --entry-id <id> --approval-token <token> --apply
    ```
 4. **OpenGrok staging & orphan index pruning (two-step gate)**:
    `stage-sources.sh` has no preview mode and rebuilds the entire shared `/srv/opengrok-src` tree. Run it in two gated steps:
@@ -103,9 +103,9 @@ Because `b-operand` takes 5-8+ hours per minor, a host reboot or `SIGTERM` can i
       ```bash
       ./opengrok/scripts/stage-sources.sh
       ```
-   2. Present the reported orphan index / xref list to the user, confirm no mount or staging changes occurred since step 1, and obtain **separate approval** before running `--prune-index`:
+   2. Present the reported orphan index / xref list to the user, confirm no mount or staging changes occurred since step 1, and obtain **separate approval** before running `--prune-index` with `--expected-orphans`:
       ```bash
-      ./opengrok/scripts/stage-sources.sh --prune-index
+      ./opengrok/scripts/stage-sources.sh --prune-index --expected-orphans <p1,p2,...>
       ```
    3. **Container recreation / reindex**: When a Phase A patch changes `/srv/sources-*` mounts, a plain container restart does not apply new bind mounts. Recreate the container with `run-opengrok.sh` and verify that indexing and browsing can access the newly mounted source:
       ```bash
@@ -117,9 +117,9 @@ Because `b-operand` takes 5-8+ hours per minor, a host reboot or `SIGTERM` can i
    ```bash
    ./scripts/casket-cleanup.sh
    ```
-2. After approval (or when delegated), run with `--apply`:
+2. After approval (or when delegated), run with `--apply` and `--entry-ids` + `--approval-token` from the dry-run output so only the approved artifacts are deleted:
    ```bash
-   ./scripts/casket-cleanup.sh --apply
+   ./scripts/casket-cleanup.sh --entry-ids <id1,id2,...> --approval-token <token> --apply
    ```
 
 ### Playbook E: Post-Work `handover.md` Update
