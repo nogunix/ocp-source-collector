@@ -16,6 +16,29 @@ OWNER_USER=appuser
 OWNER_GROUP=appgroup
 
 chown -R "$OWNER_USER:$OWNER_GROUP" /usr/local/tomcat/webapps
+
+# Webapp API token for the indexer. run-opengrok.sh passes the indexer
+# `--token @$OPENGROK_INDEXER_TOKEN_FILE` (via INDEXER_OPT) so its completion
+# notifications authenticate to the REST API instead of drawing 401s. start.py
+# creates this token itself, but only AFTER its first indexer run on a fresh
+# /opengrok/etc (create_bare_config), which would then die reading a missing
+# file. So make sure it exists here, in the exact format start.py writes and
+# reuses: it keeps an existing token + headers pair, and regenerates both when
+# either is missing -- mirrored below.
+TOKEN_FILE="${OPENGROK_INDEXER_TOKEN_FILE:-}"
+if [ -n "$TOKEN_FILE" ]; then
+    HEADERS_FILE="$(dirname "$TOKEN_FILE")/webapp_api_headers"
+    if [ ! -s "$TOKEN_FILE" ] || [ ! -s "$HEADERS_FILE" ]; then
+        echo "[entrypoint-ro] creating webapp API token for the indexer ($TOKEN_FILE)"
+        token="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+        mkdir -p "$(dirname "$TOKEN_FILE")"
+        (umask 077
+         printf '%s\n' "$token" > "$TOKEN_FILE"
+         printf 'Authorization: Bearer %s\n' "$token" > "$HEADERS_FILE")
+        unset token
+    fi
+fi
+
 chown -R "$OWNER_USER:$OWNER_GROUP" /opengrok/etc
 
 # Index/data volume must be writable by appuser. A recursive chown over a large
