@@ -4,7 +4,7 @@ Exposes casket mounts (`/srv/sources-*`) as MCP tools, enabling Claude and other
 
 ## Design decisions
 
-- **Backend = hybrid**: Search for symbol definitions/references/full text uses OpenGrok REST; navigation, repo resolution, file reads, and uncovered phases use FS + ripgrep + index layer.
+- **Backend = hybrid**: Search for symbol definitions/references/full text uses OpenGrok REST (with optional Zoekt HTTP/JSON fallback/engine via `ZOEKT_URL`, see [zoekt-evaluation.md](zoekt-evaluation.md)); navigation, repo resolution, file reads, and uncovered phases use FS + ripgrep + index layer.
 - **Transport = dual-mode**: Same implementation switches between stdio (local) and HTTP (LAN sharing).
 - **Read-only**: All tools are read-only. Paths restricted to `/srv/sources-*` (traversal prevention).
 - Implementation: Python + official `mcp` SDK's **MCPServer** (decorator-based tool definitions; named FastMCP before mcp 2.0).
