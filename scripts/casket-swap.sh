@@ -26,21 +26,22 @@
 # deliberate rollback. Phase a is additive (a new patch is a new mountpoint),
 # so an older patch there replaces nothing and is not refused.
 #
-# Usage: casket-swap.sh --phase a|a-rpm|b|b-operand --unit UNIT [--apply] [--allow-older]
+# Usage: casket-swap.sh --phase a|a-rpm|b|b-operand --unit UNIT [--entry-id ID] [--apply] [--allow-older]
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 source "$SCRIPT_DIR/lib.sh"
 set +e +o pipefail   # we do our own error handling below; don't abort mid-loop
 
-PHASE=""; UNIT=""; APPLY=0; ALLOW_OLDER=0
+PHASE=""; UNIT=""; APPLY=0; ALLOW_OLDER=0; EXPECT_ENTRY_ID=""
 while (( $# )); do
     case "$1" in
         --phase) PHASE="$2"; shift 2 ;;
         --unit)  UNIT="$2";  shift 2 ;;
+        --entry-id) EXPECT_ENTRY_ID="$2"; shift 2 ;;
         --apply) APPLY=1;    shift ;;
         --allow-older) ALLOW_OLDER=1; shift ;;
-        -h|--help) echo "casket-swap.sh --phase a|a-rpm|b|b-operand --unit UNIT [--apply] [--allow-older]"; exit 0 ;;
+        -h|--help) echo "casket-swap.sh --phase a|a-rpm|b|b-operand --unit UNIT [--entry-id ID] [--apply] [--allow-older]"; exit 0 ;;
         *) die "unknown arg: $1" ;;
     esac
 done
@@ -55,6 +56,9 @@ fi
 STAGED_JSON=$(python3 "$REGISTRY_PY" get --phase "$PHASE" --unit "$UNIT" --status staged 2>/dev/null)
 [[ -n "$STAGED_JSON" ]] || die "no staged build for ${PHASE}-${UNIT}; run casket-build.sh --phase $PHASE --unit $UNIT --apply first"
 STAGED_ENTRY_ID=$(echo "$STAGED_JSON" | jq -r '.entry_id')
+if [[ -n "$EXPECT_ENTRY_ID" && "$STAGED_ENTRY_ID" != "$EXPECT_ENTRY_ID" ]]; then
+    die "staged entry_id changed for ${PHASE}-${UNIT} (expected $EXPECT_ENTRY_ID, got $STAGED_ENTRY_ID); re-run dry-run and re-approve"
+fi
 STAGED_ARTIFACT=$(echo "$STAGED_JSON" | jq -r '.artifact_path')
 STAGED_MOUNT=$(echo "$STAGED_JSON" | jq -r '.mount_path')
 STAGED_BUILT=$(echo "$STAGED_JSON" | jq -r '.built_at // empty')
@@ -86,6 +90,7 @@ run() {
 }
 
 echo "unit:     ${PHASE}-${UNIT}"
+echo "entry_id: $STAGED_ENTRY_ID"
 echo "mount:    $STAGED_MOUNT"
 echo "current:  ${LIVE_ARTIFACT:-<none live yet>}${LIVE_BUILT:+  (built $LIVE_BUILT)}"
 echo "new:      $STAGED_ARTIFACT${STAGED_BUILT:+  (built $STAGED_BUILT)}"

@@ -111,6 +111,7 @@ LOCK_FILE="$CASKET_WORK/state/auto-update.lock"
 # are still going must wait, not interleave with a half-written registry.
 exec 9>"$LOCK_FILE"
 flock -n 9 || { log "another auto-update run holds $LOCK_FILE; exiting"; exit 0; }
+export CASKET_AUTO_UPDATE_LOCKED=1
 
 # Cadence guard. Only a real (--apply) run is rate-limited: a dry-run costs
 # nothing but fingerprint fetches and is the documented way to ask "what would

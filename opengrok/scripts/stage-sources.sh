@@ -62,11 +62,16 @@
 set -euo pipefail
 
 PRUNE_INDEX=0
-for arg in "$@"; do
-  case "$arg" in
-    --prune-index) PRUNE_INDEX=1 ;;
-    -h|--help) echo "stage-sources.sh [--prune-index]"; exit 0 ;;
-    *) echo "unknown argument: $arg" >&2; exit 2 ;;
+EXPECTED_ORPHANS=""
+EXPECT_ORPHANS_SET=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --prune-index) PRUNE_INDEX=1; shift ;;
+    --expected-orphans)
+      [ "$#" -ge 2 ] || { echo "--expected-orphans requires a value" >&2; exit 2; }
+      EXPECTED_ORPHANS="$2"; EXPECT_ORPHANS_SET=1; shift 2 ;;
+    -h|--help) echo "stage-sources.sh [--prune-index] [--expected-orphans P1[,P2...]]"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
@@ -430,8 +435,23 @@ for sub in index xref; do
 done
 
 if [ -z "$orphans" ]; then
+  if [ "$EXPECT_ORPHANS_SET" -eq 1 ]; then
+    expect_norm=$(printf '%s\n' "$EXPECTED_ORPHANS" | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd,)
+    if [ -n "$expect_norm" ]; then
+      echo "ERROR: orphan projects changed (expected [$expect_norm], got [])" >&2
+      exit 1
+    fi
+  fi
   log "no orphaned index/xref under $DATA_DIR"
 elif [ "$PRUNE_INDEX" -eq 1 ]; then
+  actual_norm=$(printf '%s' "$orphans" | while IFS= read -r d; do [ -n "$d" ] && basename "$d"; done | sort -u | paste -sd,)
+  if [ "$EXPECT_ORPHANS_SET" -eq 1 ]; then
+    expect_norm=$(printf '%s\n' "$EXPECTED_ORPHANS" | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd,)
+    if [ "$actual_norm" != "$expect_norm" ]; then
+      echo "ERROR: orphan projects changed (expected [$expect_norm], got [$actual_norm]); aborting prune" >&2
+      exit 1
+    fi
+  fi
   printf '%s' "$orphans" | while IFS= read -r d; do
     [ -n "$d" ] || continue
     log "pruning $d ($(du -sh "$d" 2>/dev/null | cut -f1))"
@@ -439,7 +459,9 @@ elif [ "$PRUNE_INDEX" -eq 1 ]; then
   done
   log "orphaned index/xref pruned"
 else
+  actual_norm=$(printf '%s' "$orphans" | while IFS= read -r d; do [ -n "$d" ] && basename "$d"; done | sort -u | paste -sd,)
   log "orphaned index/xref (no longer staged) — re-run with --prune-index to delete:"
+  log "orphan projects: $actual_norm"
   printf '%s' "$orphans" | while IFS= read -r d; do
     [ -n "$d" ] || continue
     log "  $d ($(du -sh "$d" 2>/dev/null | cut -f1))"
