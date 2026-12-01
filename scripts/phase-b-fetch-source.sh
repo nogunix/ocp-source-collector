@@ -56,7 +56,7 @@ case "$ARCH" in
     *)       die "unsupported arch: $ARCH" ;;
 esac
 
-require_cmd oc jq curl
+require_cmd oc jq curl gzip tar
 MINOR="$VERSION"
 catalog_setup
 WORK="${CASKET_WORK}/phase-b${CATALOG_SUFFIX}/${MINOR}"
@@ -152,21 +152,20 @@ awk -F'\t' 'BEGIN{OFS="\t"} $4!="NO_SOURCE" {print $2, $3, $5, $4}' "$GIT_TSV" |
 dl_one() {
     local src="$1" ref="$2" ver="$3" fname="$4"
     local dst="$OUT/$fname"
-    [[ -s "$dst" ]] && { echo "SKIP $fname (exists)" >> "$LOG"; return; }
+    archive_present "$dst" && { echo "SKIP $fname (exists)" >> "$LOG"; return; }
     [[ "$src" == *github.com/* ]] || { echo "SKIP $fname (non-github source: $src)" >> "$LOG"; return; }
 
     local url_sha="${src%/}/archive/${ref}.tar.gz"
     local url_tag=""
     [[ -n "$ver" ]] && url_tag="${src%/}/archive/refs/tags/v${ver}.tar.gz"
 
-    if curl -sSL --fail -o "$dst.tmp" "$url_sha" 2>/dev/null; then
-        mv "$dst.tmp" "$dst"
-        echo "OK   $fname sha ($(stat -c %s "$dst") bytes)" >> "$LOG"
-    elif [[ -n "$url_tag" ]] && curl -sSL --fail -o "$dst.tmp" "$url_tag" 2>/dev/null; then
-        mv "$dst.tmp" "$dst"
-        echo "OK   $fname tag v${ver} ($(stat -c %s "$dst") bytes)" >> "$LOG"
+    # Verified downloads (lib.sh): the exact commit may come from / go to
+    # $CASKET_GIT_STORE; the tag fallback is mutable and never stored.
+    if fetch_git_archive "$src" "$ref" "$url_sha" "$dst"; then
+        echo "OK   $fname sha ($(stat -Lc %s "$dst") bytes)" >> "$LOG"
+    elif [[ -n "$url_tag" ]] && fetch_archive_verified "$url_tag" "$dst"; then
+        echo "OK   $fname tag v${ver} ($(stat -Lc %s "$dst") bytes)" >> "$LOG"
     else
-        rm -f "$dst.tmp"
         if [[ -n "$url_tag" ]]; then
             echo "FAIL $fname (tried $url_sha and $url_tag)" >> "$LOG"
         else

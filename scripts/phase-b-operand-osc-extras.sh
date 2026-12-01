@@ -31,7 +31,7 @@ while (( $# )); do
     esac
 done
 [[ -n "$VERSION" ]] || die "version required (-v X.Y)"
-require_cmd python3 curl tar
+require_cmd python3 curl tar gzip
 
 WORK="${CASKET_WORK}/phase-b-operand/${PKG}/${VERSION}"
 DISC="$WORK/00-discover"
@@ -81,9 +81,10 @@ for row in "${refs[@]}"; do
     url=""
     [[ -n "$ref" ]] && url="$src/archive/${ref}.tar.gz"
     [[ -z "$url" && -n "$tag" ]] && url="$src/archive/refs/tags/${tag}.tar.gz"
-    if [[ ! -s "$GIT/$fname" ]]; then
-        curl -sSL --fail -o "$GIT/$fname.tmp" "$url" || { log "  ! $comp download failed ($url)"; rm -f "$GIT/$fname.tmp"; continue; }
-        mv "$GIT/$fname.tmp" "$GIT/$fname"
+    if ! archive_present "$GIT/$fname"; then
+        # Verified download (lib.sh); a pinned commit may use CASKET_GIT_STORE.
+        fetch_git_archive "$src" "$(archive_url_ref "$url")" "$url" "$GIT/$fname" \
+            || { log "  ! $comp download failed ($url)"; continue; }
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$comp" "$src" "$ref" "$fname" "${tag#v}" "f:caa-versions-pin" >> "$GIT_TSV"
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$comp" "(derived:cloud-api-adaptor versions.yaml)" "$src" "$ref" "${tag#v}" "f:caa-versions-pin" >> "$DISC/labels.tsv"

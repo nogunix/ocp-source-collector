@@ -33,7 +33,10 @@ done
 require_cmd jq sha256sum rpm rpm2cpio cpio tar xargs
 
 PHASE_A_RPM="${CASKET_WORK}/phase-a-rpm"
-SRPM_DIR="${PHASE_A_RPM}/srpms"
+# Merged SRPM corpus (read-only input). CASKET_SRPM_DIR (lib.sh) defaults to
+# phase-a-rpm/srpms; point it at bulk storage to keep the corpus off the fast
+# tier -- only the extraction stage below needs fast storage.
+SRPM_DIR="${CASKET_SRPM_DIR}"
 RPMDB_DIR="${PHASE_A_RPM}/rpmdb"
 LOG_DIR="${PHASE_A_RPM}/logs"
 STAGE="${PHASE_A_RPM}/50-out/stage"

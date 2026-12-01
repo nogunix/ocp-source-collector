@@ -198,7 +198,7 @@ dl_one() {
     # undo the empty-ref sentinel (see DL_TSV construction above)
     [[ "$ref" == "_NONE_" ]] && ref=""
     local dst="$OUT/$fname"
-    if [[ -s "$dst" ]]; then
+    if archive_present "$dst"; then
         echo "SKIP $fname (exists)" >> "$LOG"
         return
     fi
@@ -211,9 +211,10 @@ dl_one() {
 
     local u
     for u in "${urls[@]}"; do
-        if curl -sSL --fail -o "$dst.tmp" "$u" 2>/dev/null; then
-            mv "$dst.tmp" "$dst"
-            local size; size=$(stat -c %s "$dst")
+        # Verified download (lib.sh). The store key is the ref in the URL, so
+        # only an exact-commit candidate can hit $CASKET_GIT_STORE.
+        if fetch_git_archive "$src" "$(archive_url_ref "$u")" "$u" "$dst"; then
+            local size; size=$(stat -Lc %s "$dst")
             local kind="sha"
             case "$u" in
                 */archive/refs/tags/*)  kind="tag:${u##*/refs/tags/}" ;;
@@ -223,7 +224,6 @@ dl_one() {
             echo "OK   $fname $kind ($size bytes)" >> "$LOG"
             return
         fi
-        rm -f "$dst.tmp"
     done
     echo "FAIL $fname (src=$src ref=$ref ver=$ver tried ${#urls[@]} urls)" >> "$LOG"
 }
