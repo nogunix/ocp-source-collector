@@ -20,6 +20,10 @@ export CASKET_OUT
 # better random-read performance for source browsing). Inspired by srpmix7's mkcasket
 # which supports both. RHEL 9+ kernels mount erofs natively.
 : "${CASKET_FORMAT:=sqfs}"
+# Per-product b-operand stage cache keyed by head bundle digest
+# (scripts/lib-operand-cache.sh). Empty = off: every product is rebuilt on each
+# catalog digest change, as before. Usually set in ~/.config/casket/build.env.
+: "${CASKET_OPERAND_CACHE:=}"
 
 log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die()  { log "ERROR: $*"; exit 1; }
