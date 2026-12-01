@@ -24,6 +24,18 @@ export CASKET_OUT
 # (scripts/lib-operand-cache.sh). Empty = off: every product is rebuilt on each
 # catalog digest change, as before. Usually set in ~/.config/casket/build.env.
 : "${CASKET_OPERAND_CACHE:=}"
+# Storage tiers (docs/operations.md "Storage tiers"). Fast storage holds only
+# the OpenGrok index/xrefs and the active single-unit stage/; persistent caches
+# belong on bulk storage through the CASKET_*_STORE knobs below, normally set
+# in ~/.config/casket/build.env (systemd/casket-build.env.example).
+#   CASKET_GIT_STORE  shared git source tarball store, keyed by (repo, commit).
+#                     Unset (the default) keeps the old behaviour: each
+#                     per-minor 10-git/ / 20-git/ downloads its own copy.
+#   CASKET_SRPM_DIR   merged SRPM corpus phase-a-rpm-package.sh extracts from.
+#                     Read-only input, so it can live on bulk storage.
+: "${CASKET_GIT_STORE:=}"
+: "${CASKET_SRPM_DIR:=${CASKET_WORK}/phase-a-rpm/srpms}"
+export CASKET_GIT_STORE CASKET_SRPM_DIR
 
 log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die()  { log "ERROR: $*"; exit 1; }
@@ -210,6 +222,107 @@ casket_finalize() {
     log "final: $out ($(numfmt --to=iec --suffix=B "$(stat -c%s "$out")"))"
     file "$out"
 }
+
+# --- verified archive downloads (issue #20) ---------------------------------
+# The fetch stages used to treat "the .tar.gz exists" as "the .tar.gz is good".
+# A transfer truncated or padded with trailing garbage then stayed on disk,
+# every retry skipped it, and the build only failed hours later when packaging
+# tried to extract it. Downloads now land in a temp file next to the target,
+# are verified, and are renamed in only after passing; a pre-existing archive
+# is verified before it is trusted.
+#
+# These run inside `xargs ... bash -c` workers, which see only exported
+# functions and never source lib.sh -- hence the export -f below, and no
+# log()/die() inside them: they report through their return code.
+
+# archive_valid <file> -> 0 when <file> is a non-empty, intact .tar.gz.
+# gzip -t catches truncation and trailing garbage (exit 2 "trailing garbage
+# ignored" is a failure here, on purpose); tar -t then checks the tar stream.
+archive_valid() {
+    local f="$1"
+    [[ -s "$f" ]] || return 1
+    gzip -t -- "$f" >/dev/null 2>&1 || return 1
+    tar -tzf "$f" >/dev/null 2>&1
+}
+
+# archive_present <file> -> 0 when <file> already exists and is valid (skip
+# the download). An existing but corrupt file (or a dangling store symlink) is
+# removed so the caller re-fetches it; returns 1 in that case and when absent.
+archive_present() {
+    local f="$1"
+    [[ -e "$f" || -L "$f" ]] || return 1
+    archive_valid "$f" && return 0
+    rm -f -- "$f"
+    return 1
+}
+
+# fetch_archive_verified <url> <dest> -> download <url> to a temp file in
+# <dest>'s directory, verify it, and atomically rename it to <dest>. On any
+# failure the temp file is removed, <dest> is left untouched, returns 1.
+fetch_archive_verified() {
+    local url="$1" dest="$2" tmp
+    tmp="$(mktemp "${dest}.partial.XXXXXX")" || return 1
+    if curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 \
+            -o "$tmp" "$url" 2>/dev/null && archive_valid "$tmp"; then
+        chmod 0644 "$tmp" 2>/dev/null || true
+        mv -f -- "$tmp" "$dest" && return 0
+    fi
+    rm -f -- "$tmp"
+    return 1
+}
+
+# git_store_path <repo-url> <commit> -> path of (repo, commit) in
+# $CASKET_GIT_STORE, or nothing (return 1) when the store is unset or <commit>
+# is not a full 40-hex sha. Only exact commits are immutable; a tag/branch
+# archive must never be cached under a key that implies a fixed tree.
+git_store_path() {
+    local repo="$1" commit="${2,,}" path
+    [[ -n "${CASKET_GIT_STORE:-}" ]] || return 1
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || return 1
+    path="${repo#*://}"; path="${path%/}"; path="${path%.git}"
+    [[ -n "$path" && "$path" != *..* ]] || return 1
+    printf '%s/%s/%s.tar.gz\n' "${CASKET_GIT_STORE%/}" "$path" "$commit"
+}
+
+# archive_url_ref <github-archive-url> -> the ref an archive URL asks for:
+# .../archive/<sha>.tar.gz -> <sha>, .../archive/refs/tags/v1.tar.gz ->
+# refs/tags/v1. Callers pass it to fetch_git_archive as the store key, which
+# git_store_path accepts only when it is a full sha.
+archive_url_ref() {
+    local r="${1##*/archive/}"
+    printf '%s\n' "${r%.tar.gz}"
+}
+
+# link_from_store <store-file> <dest> -> hardlink <store-file> to <dest>; across
+# filesystems (where a hardlink cannot exist) fall back to a symlink, so the
+# per-minor dir never holds a second full copy. Atomic via a temp name.
+link_from_store() {
+    local src="$1" dest="$2" tmp
+    tmp="${dest}.link.$$"
+    rm -f -- "$tmp"
+    ln -- "$src" "$tmp" 2>/dev/null || ln -s -- "$src" "$tmp" || return 1
+    mv -f -- "$tmp" "$dest"
+}
+
+# fetch_git_archive <repo-url> <commit> <url> <dest> -> place a verified
+# archive at <dest>. With $CASKET_GIT_STORE set and <commit> a full sha, the
+# store is consulted first and filled on a miss, and <dest> is linked from it;
+# otherwise this is fetch_archive_verified. Store entries are trusted on
+# presence: the only way in is the verified rename above.
+fetch_git_archive() {
+    local repo="$1" commit="$2" url="$3" dest="$4" stored
+    if stored="$(git_store_path "$repo" "$commit")"; then
+        if [[ ! -s "$stored" ]]; then
+            mkdir -p -- "$(dirname "$stored")" || return 1
+            fetch_archive_verified "$url" "$stored" || return 1
+        fi
+        link_from_store "$stored" "$dest"
+        return
+    fi
+    fetch_archive_verified "$url" "$dest"
+}
+export -f archive_valid archive_present fetch_archive_verified \
+    archive_url_ref git_store_path link_from_store fetch_git_archive
 
 version_dir() {
     local ver="$1"

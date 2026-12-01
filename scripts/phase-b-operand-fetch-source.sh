@@ -51,7 +51,7 @@ case "$ARCH" in
     *)       die "unsupported arch: $ARCH" ;;
 esac
 
-require_cmd oc python3 curl
+require_cmd oc python3 curl gzip tar
 MINOR="$VERSION"
 WORK="${CASKET_WORK}/phase-b-operand/${PKG}/${MINOR}"
 DISC="$WORK/00-discover"
@@ -178,7 +178,7 @@ dl_one() {
     [[ "$ref" == "-" ]] && ref=""
     [[ "$ver" == "-" ]] && ver=""
     local dst="$OUT/$fname"
-    if [[ -s "$dst" ]]; then
+    if archive_present "$dst"; then
         record_existing "$dst" "$ref" "$fname"
         echo "SKIP $fname (exists)" >> "$LOG"
         return
@@ -188,15 +188,16 @@ dl_one() {
     while IFS= read -r url; do
         [[ -n "$url" ]] || continue
         n=$((n + 1)); last="$url"
-        curl -sSL --fail -o "$dst.tmp" "$url" 2>/dev/null || { rm -f "$dst.tmp"; continue; }
-        mv "$dst.tmp" "$dst"
+        # Verified download (lib.sh). The store key is the ref in the URL, so
+        # only an exact-commit candidate can hit $CASKET_GIT_STORE.
+        fetch_git_archive "$src" "$(archive_url_ref "$url")" "$url" "$dst" || continue
         kind="$(url_kind "$url")"
         [[ "$kind" == sha ]] && exact=1 || exact=0
         printf '%s\t%s\t%s\t%s\n' "$fname" "$url" "$kind" "$exact" >> "$FETCHED"
         if [[ "$exact" == 1 ]]; then
-            echo "OK     $fname sha ($(stat -c %s "$dst") b) $url" >> "$LOG"
+            echo "OK     $fname sha ($(stat -Lc %s "$dst") b) $url" >> "$LOG"
         else
-            echo "APPROX $fname $kind ($(stat -c %s "$dst") b) $url" >> "$LOG"
+            echo "APPROX $fname $kind ($(stat -Lc %s "$dst") b) $url" >> "$LOG"
         fi
         return
     done < <(candidate_source_urls "$src" "$ref" "$ver" "$MINOR")

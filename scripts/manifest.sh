@@ -39,7 +39,7 @@ SHA_TSV="$OUTDIR/.sha.tsv"
 for f in "$GITDIR"/*.tar.gz; do
     [[ -e "$f" ]] || continue
     sum=$(sha256sum "$f" | awk '{print $1}')
-    sz=$(stat -c%s "$f")
+    sz=$(stat -Lc%s "$f")   # -L: may be a symlink into CASKET_GIT_STORE
     printf '%s\t%s\t%s\n' "$(basename "$f")" "$sum" "$sz" >> "$SHA_TSV"
 done
 

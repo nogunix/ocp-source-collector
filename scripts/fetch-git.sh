@@ -9,6 +9,10 @@
 # Outputs (under $CASKET_WORK/ocp<ver>/10-git/):
 #   <basename>-<short_sha>.tar.gz   — one per unique repo+commit
 #   fetch.log                       — per-target status (OK/FAIL/SKIP)
+#
+# Every archive is verified (gzip -t + tar -t) before it is renamed into
+# place, and a pre-existing one before it is skipped. With CASKET_GIT_STORE
+# set, archives are shared across minors/phases (see lib.sh).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
@@ -36,7 +40,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ -n "$VERSION" ]] || die "version required (-v X.Y.Z)"
-require_cmd curl awk sort
+require_cmd curl awk sort gzip tar
 
 INDIR="$(version_dir "$VERSION")/00-discover"
 OUTDIR="$(version_dir "$VERSION")/10-git"
@@ -66,19 +70,17 @@ fetch_one() {
     path="${path%.git}"
     local fname="${name}-${short}.tar.gz"
     local out="${outdir}/${fname}"
-    if [[ -s "$out" ]]; then
+    if archive_present "$out"; then
         printf 'SKIP\t%s\t%s\t%s\texists\n' "$name" "$repo" "$commit"
         return 0
     fi
     local url="https://github.com/${path}/archive/${commit}.tar.gz"
-    local tmp="${out}.partial"
-    if curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 \
-              -o "$tmp" "$url" 2>/dev/null; then
-        mv "$tmp" "$out"
-        local sz; sz=$(stat -c%s "$out")
+    # Verified download (temp file -> gzip/tar check -> atomic rename), via
+    # $CASKET_GIT_STORE when set; see fetch_git_archive in lib.sh.
+    if fetch_git_archive "$repo" "$commit" "$url" "$out"; then
+        local sz; sz=$(stat -Lc%s "$out")
         printf 'OK\t%s\t%s\t%s\t%s\n' "$name" "$repo" "$commit" "$sz"
     else
-        rm -f "$tmp"
         printf 'FAIL\t%s\t%s\t%s\t-\n' "$name" "$repo" "$commit"
     fi
 }
