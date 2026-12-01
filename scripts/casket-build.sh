@@ -6,7 +6,7 @@
 # (the exact same logic casket-check.sh uses, so a build always matches what
 # the next check will compare against).
 #
-# Usage: casket-build.sh --phase a|a-rpm|b|b-operand --unit UNIT [--arch x86_64] [--jobs N] [--outdir DIR] [--apply] [--keep-stage] [--allow-no-token]
+# Usage: casket-build.sh --phase a|a-rpm|b|b-operand --unit UNIT [--arch x86_64] [--jobs N] [--outdir DIR] [--apply] [--keep-stage] [--allow-no-token] [--refresh-operand-cache]
 #   UNIT is a minor (a/b/b-operand, e.g. 4.20) or "all" (a-rpm, the only unit it has).
 #
 # On success it also deletes the unit's 50-out staging trees, which are pure
@@ -24,6 +24,11 @@
 # gh CLI's credential via ensure_github_token): without one, submodule pins
 # silently degrade to branch heads. It refuses to build instead;
 # --allow-no-token builds anyway, knowingly.
+#
+# b-operand reuses a product's previous stage when its head bundle digest (and
+# the stage-producing code) is unchanged, if CASKET_OPERAND_CACHE is set -- see
+# lib-operand-cache.sh. --refresh-operand-cache ignores cached entries for this
+# build and re-stores every product.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
@@ -32,6 +37,8 @@ source "$SCRIPT_DIR/lib.sh"
 source "$SCRIPT_DIR/lib-fingerprint.sh"
 # shellcheck source=lib-reclaim.sh
 source "$SCRIPT_DIR/lib-reclaim.sh"
+# shellcheck source=lib-operand-cache.sh
+source "$SCRIPT_DIR/lib-operand-cache.sh"
 
 PHASE=""; UNIT=""; ARCH="x86_64"; JOBS=6; OUT_DIR="${CASKET_OUT}"; APPLY=0; ALLOW_NO_TOKEN=0
 while (( $# )); do
@@ -44,8 +51,9 @@ while (( $# )); do
         --apply)  APPLY=1;    shift ;;
         --keep-stage) export CASKET_KEEP_STAGE=1; shift ;;
         --allow-no-token) ALLOW_NO_TOKEN=1; shift ;;
+        --refresh-operand-cache) export CASKET_OPERAND_CACHE_REFRESH=1; shift ;;
         -h|--help)
-            echo "casket-build.sh --phase a|a-rpm|b|b-operand --unit UNIT [--arch x86_64] [--jobs N] [--outdir DIR] [--apply] [--keep-stage] [--allow-no-token]"
+            echo "casket-build.sh --phase a|a-rpm|b|b-operand --unit UNIT [--arch x86_64] [--jobs N] [--outdir DIR] [--apply] [--keep-stage] [--allow-no-token] [--refresh-operand-cache]"
             exit 0 ;;
         *) die "unknown arg: $1" ;;
     esac
@@ -176,6 +184,17 @@ build_b_operand() {
             log "skipping $pkg for $UNIT (discover failed — not in this catalog?)"
             continue
         fi
+        # Unchanged head bundle + unchanged code => the stage is the one we
+        # built last time. Discover still ran (cheap: seeded from Phase B's
+        # catalog extraction, bundle pulled only when the head moved) because
+        # it is what tells us the head.
+        if operand_cache_enabled; then
+            if (( APPLY )); then
+                operand_cache_restore "$pkg" "$UNIT" "$ARCH" && continue
+            else
+                echo "+ (operand-cache: look up $pkg by head bundle digest in $CASKET_OPERAND_CACHE)"
+            fi
+        fi
         if ! run "$SCRIPT_DIR/phase-b-operand-fetch-source.sh" -p "$pkg" -v "$UNIT" --jobs "$JOBS"; then
             log "skipping $pkg for $UNIT (fetch-source failed — no operand images?)"
             continue
@@ -189,7 +208,11 @@ build_b_operand() {
             log "skipping $pkg for $UNIT (package failed)"
             continue
         fi
+        if (( APPLY )); then
+            operand_cache_store "$pkg" "$UNIT" "$ARCH" || log "operand-cache: $pkg not cached (continuing)"
+        fi
     done < "$CONFIG_DIR/phase-b-operand-products.tsv"
+    if (( APPLY )); then operand_cache_prune || log "operand-cache: prune failed (continuing)"; fi
     run "$SCRIPT_DIR/phase-b-operand-combine.sh" -v "$UNIT" -o "$OUT_DIR" --artifact-out "$ARTIFACT_FILE"
     (( APPLY )) || return 0
     mount_path="$(mount_path_for b-operand "$UNIT")"

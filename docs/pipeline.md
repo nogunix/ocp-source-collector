@@ -155,6 +155,17 @@ CATALOG=certified ./scripts/phase-b-discover.sh -v 4.20   # pass CATALOG to subs
 
 Registry-tracked operator caskets swap like any other unit (`sudo ./scripts/casket-swap.sh --phase b --unit <minor> --apply`, see [operations.md](operations.md)). Certified/community caskets live in `config/static-mounts.tsv`: point the row at the new artifact and run `sudo ./scripts/casket-mounts.sh --apply`.
 
+### B-operand per-product cache (`CASKET_OPERAND_CACHE`)
+
+`casket-build.sh --phase b-operand` builds ~190 products per minor, and any rotation of the redhat-operator-index digest used to re-run all of them (label lookups, extraction, submodule expansion, dependency collection: 3-9 h), although usually only a few packages moved their head bundle. With `CASKET_OPERAND_CACHE` set (in `~/.config/casket/build.env`), each product's finished `50-out/stage` is stored under a key and reused when the key is unchanged:
+
+- **Key** (`scripts/lib-operand-cache.sh`): package, arch, the head bundle image (digest-pinned only -- a tag-only head is never cached), a sha256 over the stage-producing code (`phase-b-operand-{fetch-source,osc-extras,package}.sh`, the resolver, `lib-resolve.sh`, the submodule/dep/index collectors, and the body of `stage_enrich`), `CASKET_COLLECT_SUBMODULES` / `CASKET_COLLECT_DEPS`, whether a GitHub token was available, and `OPERAND_CACHE_SCHEMA` (bump it for an output change the code hash cannot see).
+- **Flow**: discover still runs for every product (it is what yields the head, and it is cheap: seeded from Phase B's catalog extraction, bundle pulled only when the head moved). On a hit the cached stage is restored into `50-out/stage` and fetch-source / osc-extras / package are skipped; on a miss the product builds as before and its stage is stored. combine and package are unchanged -- they only see `50-out/stage`.
+- **Atomicity**: an entry is assembled in `<cache>/<pkg>/.tmp-*` and renamed into place after its `ENTRY.tsv` marker is written; a `<key>/` dir without a matching `ENTRY.tsv` is a miss and gets replaced. Restores go through a sibling tmp dir too.
+- **Granularity trade-off**: the cache holds the *finished* product stage, not individual stage outputs. `stage_enrich` runs over a whole product stage, so a per-step cache would need submodule/dep collection split per tree; caching the stage after enrich gets the full saving (every step is skipped on a hit) with a single key. The cost is that a changed head re-runs every step for that product, which is what happened before for all products anyway.
+- **Not covered**: upstream changes for an unchanged bundle (a commit that became public, a dep newly fetchable). `casket-build.sh --refresh-operand-cache` (or `CASKET_OPERAND_CACHE_REFRESH=1`) skips lookups for one build and re-stores every product. A restored stage keeps the `MANIFEST.json` / `README.txt` timestamps of the build that produced it.
+- **Storage**: keep the cache on the same filesystem as `$CASKET_WORK` so store/restore are hardlinks (no extra space per minor, and `reclaim` deleting `50-out/` leaves the cached copy intact). On another filesystem it falls back to full copies. Entries whose `.last-used` is older than `CASKET_OPERAND_CACHE_MAX_AGE_DAYS` (default 45) and in-flight dirs older than a day are pruned at the end of each b-operand build.
+
 ### Work directory layout
 
 ```
@@ -187,6 +198,10 @@ $CASKET_WORK/
     ├── 20-git/                    operand github tarballs + fetch logs
     ├── 30-vendor/<comp>/          extracted Rust dependency sources (Cargo.lock resolved, target products only)
     └── 50-out/stage/              pre-integration stage (phase-b-operand-combine.sh consolidates)
+
+$CASKET_OPERAND_CACHE/<pkg>/<key>/ ← optional per-product stage cache (see above)
+    ├── ENTRY.tsv                  completion marker + key inputs
+    └── stage/                     hardlinked copy of 50-out/stage
 ```
 
 Intermediates (`ocp<VERSION>/`, `phase-a-rpm/srpms`, `phase-a-rpm/50-out`) can be deleted after the final `.sqfs.xz` is generated. `phase-a-rpm/rpmdb/` and `phase-a-rpm/logs/` are worth keeping for diffing on the next update.
