@@ -2,22 +2,6 @@
 # Pure source-resolution helpers shared by Phase B resolve-v2 and the test suite.
 # No side effects on source: only function definitions. Network-free.
 
-# normalize_github <url> -> https://github.com/<org>/<repo>  (or empty)
-# Mirrors the inline normalizer in phase-b-resolve-v2.sh step 1.
-normalize_github() {
-    local url="${1:-}"
-    url="${url%/}"
-    [[ -z "$url" ]] && { printf ''; return; }
-    [[ "$url" == git@github.com:* ]] && url="https://github.com/${url#git@github.com:}"
-    [[ "$url" == github.com/* ]] && url="https://$url"
-    [[ "$url" != *github.com* ]] && { printf ''; return; }
-    [[ "$url" == *.git ]] && url="${url%.git}"
-    # strip /tree/... or /blob/... suffix
-    url="${url%%/tree/*}"
-    url="${url%%/blob/*}"
-    printf '%s' "$url"
-}
-
 # candidate_source_urls <src> <ref> <ver> <minor>
 # Emit, one per line in priority order, the github archive URLs to try for an
 # operator/operand source. Encapsulates the dl_one fallback chain so it can be

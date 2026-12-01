@@ -1,8 +1,8 @@
 #!/bin/bash
 # Node-OS *extensions* inventory: enumerate the RPMs shipped in the release
 # payload's rhel-coreos-extensions image, and emit them in the exact 5-column
-# format 01-extract-rpmdb.sh produces, so the existing VM fetch (02/03) can
-# consume them with no changes.
+# format 01-extract-rpmdb.sh produces, so the SRPM fetch (02/03, run by
+# phase-a-rpm-collect.sh) can consume them with no changes.
 #
 # WHY THIS EXISTS
 # ---------------

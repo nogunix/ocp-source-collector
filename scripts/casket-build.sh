@@ -15,10 +15,10 @@
 # rebuild re-downloads nothing. --keep-stage opts out.
 #
 # a-rpm (Phase A's RPM/SRPM sibling -- see README.md "Operations" section) still
-# needs its manual subscribed-VM collection step first -- this only drives
-# phase-a-rpm-package.sh over whatever phase-a-rpm/srpms/ already holds. That
-# manual step is out of scope for automation on purpose (needs a login +
-# subscription).
+# needs its manual collect + merge first (phase-a-rpm-collect.sh, then the
+# merge in docs/a-rpm-collection.md) -- this only drives phase-a-rpm-package.sh
+# over whatever phase-a-rpm/srpms/ already holds. Out of scope for automation
+# on purpose (several input streams, merged by a human).
 #
 # --apply for a/b/b-operand needs a GitHub token (GITHUB_TOKEN/GH_TOKEN, or the
 # gh CLI's credential via ensure_github_token): without one, submodule pins
@@ -240,7 +240,7 @@ build_a_rpm() {
     # that directory with one stream and then package it -- the "3270 -> 795"
     # regression docs/a-rpm-collection.md was written to prevent. The
     # collector therefore writes to srpms-<date>/ and the merge stays a
-    # human step, same as it was with the VM.
+    # human step.
     #
     #   scripts/phase-a-rpm-collect.sh            # -> phase-a-rpm/srpms-<date>/
     #   scripts/repackage-srpms-refresh.sh ...    # incremental overlay
@@ -253,7 +253,7 @@ build_a_rpm() {
     mount_path="$(mount_path_for a-rpm all)"
     register "$fingerprint" "$(artifact_path_from "$ARTIFACT_FILE" \
         "$OUT_DIR/casket-$(date -u +%Y%m%d)-ocp-srpms.$(casket_ext)")" "$mount_path"
-    # phase-a-rpm/srpms/ is the collected input (the manual VM step) and stays;
+    # phase-a-rpm/srpms/ is the collected + merged input (manual) and stays;
     # only the packaging stage is derived.
     reclaim "$CASKET_WORK/phase-a-rpm/50-out"
 }

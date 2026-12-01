@@ -4,6 +4,16 @@ This project does not use version tags, so entries are grouped by date (newest f
 
 ## 2026-12-01
 
+- **Removed code that no longer had a caller.** `mount-new-minor.sh` (wrote
+  fstab lines; mounts are registry-driven and fstab-less since 2026-07-11, so
+  running it would have re-added them), `swap-deps-fleet.sh` (one-shot 2026-07
+  rollout that promoted registry entries to live without a reviewed plan;
+  `docs/operations.md` now documents the plan-based flow with
+  `repackage-fleet-deps.sh`), the shell `normalize_github` in `lib-resolve.sh`
+  (only its test called it; `phase-b-resolve-v2.sh` uses its own Python copy),
+  casket-mcp's `opengrok_projects()` (tests only) and an unused local in
+  `permalink`. Comments and messages that still described the retired SRPM VM
+  workflow now point at `phase-a-rpm-collect.sh` / docs/a-rpm-collection.md.
 - **ocp-build-data as fallback repo resolver** (#31). New
   `scripts/ocp-build-data.py` caches ART's `openshift-eng/ocp-build-data`
   (`openshift-<minor>`) and maps each image's registry path

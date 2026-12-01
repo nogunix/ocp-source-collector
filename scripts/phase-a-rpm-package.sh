@@ -42,7 +42,7 @@ LOG_DIR="${PHASE_A_RPM}/logs"
 STAGE="${PHASE_A_RPM}/50-out/stage"
 EXTRACT_JOBS="${EXTRACT_JOBS:-8}"
 
-[[ -d "$SRPM_DIR"  ]] || die "no SRPMs at $SRPM_DIR (run rsync from VM first)"
+[[ -d "$SRPM_DIR"  ]] || die "no SRPMs at $SRPM_DIR (collect with phase-a-rpm-collect.sh and merge; see docs/a-rpm-collection.md)"
 [[ -d "$RPMDB_DIR" ]] || die "no rpmdb tsvs at $RPMDB_DIR"
 
 DATE=$(date -u +%Y%m%d)
