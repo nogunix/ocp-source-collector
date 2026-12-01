@@ -400,3 +400,71 @@ def test_main_no_rows_still_writes_sbom(tmp_path, monkeypatch):
     assert cd.main() == 0
     doc = json.loads((stage / "meta" / "sbom.cdx.json").read_text())
     assert [c["name"] for c in doc["components"]] == ["empty-comp"]
+
+
+# ------------------------------------------------- edge cases (coverage)
+def test_go_vendor_modules_edge_lines():
+    text = ("# github.com/main/mod\n"                 # no version: main-module line
+            "# golang.org/x/net v0.25.0\n"
+            "# golang.org/x/net v0.25.0\n")           # duplicate
+    assert _nv(deplib.resolve_go_vendor_modules(text)) == {("golang.org/x/net", "v0.25.0")}
+
+
+def test_pnpm_unparseable_and_non_registry_entries():
+    text = ("packages:\n"
+            "  plainname:\n"                          # neither name@ver nor name/ver
+            "    resolution: {integrity: x}\n"
+            "  /linked/link:\n"                       # non-numeric version, no tarball
+            "    resolution: {directory: ../x}\n"
+            "  /ok/1.0.0:\n"
+            "    resolution: {integrity: y}\n")
+    assert _nv(deplib.resolve_pnpm_lock(text)) == {("ok", "1.0.0")}
+    assert deplib._pnpm_key("plainname") == ("", "")
+
+
+def test_git_dep_off_github_is_unsupported():
+    d = deplib._github_git_dep("pypi", "x", "1", "https://gitlab.com/o/x.git", "abc", "pypi")
+    assert d == ("pypi", "x", "1", "https://gitlab.com/o/x", "", "0")
+
+
+def test_poetry_url_source_and_nameless_block():
+    text = ('[[package]]\nversion = "1"\n\n'
+            '[[package]]\nname = "direct"\nversion = "2.0"\n\n'
+            '[package.source]\ntype = "url"\nurl = "https://example.com/direct-2.0.tar.gz"\n')
+    assert deplib.resolve_poetry_lock(text) == [
+        ("pypi", "direct", "2.0", "https://example.com/direct-2.0.tar.gz", "pypi/direct-2.0", "1")]
+
+
+def test_uv_sourceless_and_duplicate_blocks():
+    text = ('[[package]]\nname = "nosrc"\nversion = "1"\n\n'
+            '[[package]]\nname = "dup"\nversion = "1"\nsource = { registry = "https://pypi.org/simple" }\n\n'
+            '[[package]]\nname = "Dup"\nversion = "1"\nsource = { registry = "https://pypi.org/simple" }\n\n'
+            '[[package]]\nname = "u"\nversion = "3"\nsource = { url = "https://example.com/u-3.tar.gz" }\n')
+    deps = deplib.resolve_uv_lock(text)
+    assert [(d[1], d[3]) for d in deps] == [("dup", "pypi-api"),
+                                            ("u", "https://example.com/u-3.tar.gz")]
+
+
+def test_pipfile_non_dict_entry():
+    text = json.dumps({"default": {"weird": "==1.0", "ok": {"version": "==1.0"}}})
+    assert _nv(deplib.resolve_pipfile_lock(text)) == {("ok", "1.0")}
+
+
+def test_build_sbom_versionless_component():
+    rows = [("c", "Pipfile.lock", ("pypi", "gitpkg", "-", "https://gitlab.com/o/gitpkg", "", "0"))]
+    lib = [c for c in sbomlib.build_sbom("x", [], rows, {})["components"]
+           if c["type"] == "library"][0]
+    assert "version" not in lib and lib["purl"] == "pkg:pypi/gitpkg"
+
+
+def test_write_sbom_source_date_epoch(tmp_path, monkeypatch):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1764547200")
+    monkeypatch.setenv("CASKET_SBOM_NAME", "x")
+    cd.write_sbom(str(tmp_path), str(tmp_path), [], [], {})
+    doc = json.loads((tmp_path / "meta" / "sbom.cdx.json").read_text())
+    assert doc["metadata"]["timestamp"] == "2025-12-01T00:00:00Z"
+
+
+def test_pnpm_duplicate_package_listed_once():
+    text = "packages:\n  /a/1.0.0:\n    x: 1\n  /a@1.0.0:\n    x: 1\n"
+    assert len(deplib.resolve_pnpm_lock(text)) == 1
