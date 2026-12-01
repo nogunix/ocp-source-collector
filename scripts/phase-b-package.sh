@@ -118,8 +118,14 @@ def tsv(path, cols):
 ops  = tsv(f"{disc}/operators.tsv",  ["operator","default_channel","head_bundle","head_image"])
 cont = tsv(f"{disc}/containers.tsv", ["operator","head_bundle","container_image","version"])
 # git-v2.tsv (preferred) or git.tsv; both carry version in col 5 (extra cols ignored).
-git  = tsv(os.environ['GIT_TSV'],    ["operator","source_url","vcs_ref","tarball","version"])
+git  = tsv(os.environ['GIT_TSV'],    ["operator","source_url","vcs_ref","tarball","version",
+                                      "strategy","csv_repo","label_src","src_from"])
 resolved = [g for g in git if g["tarball"] not in ("NO_SOURCE","")]
+# where the repo came from (git-v2.tsv col 9): label | csv | ocp-build-data
+src_from = {}
+for g in resolved:
+    k = g["src_from"] or "unknown"
+    src_from[k] = src_from.get(k, 0) + 1
 manifest = {
     "generator": "casket-ocp/phase-b-package.sh",
     "generated_at": os.environ['GEN'],
@@ -131,6 +137,7 @@ manifest = {
         "source_resolved":     len(resolved),
         "source_missing":      len([g for g in git if g["tarball"]=="NO_SOURCE"]),
         "unique_tarballs":     len({g["tarball"] for g in resolved}),
+        "source_from":         dict(sorted(src_from.items())),
     },
     "operators": ops,
     "containers": cont,
@@ -165,6 +172,10 @@ meta/operators.tsv                operator | default_channel | head_bundle | hea
 meta/containers.tsv               operator | head_bundle | containerImage | csv_version
 meta/labels.tsv                   containerImage | source_url | vcs_ref
 meta/git.tsv                      operator | source_url | vcs_ref | tarball ("NO_SOURCE" if unresolved)
+                                  | version | strategy | csv_repo | label_src | src_from
+                                  src_from: label | csv | ocp-build-data (ART's image
+                                  definition named the repo; the ref is still the
+                                  labelled commit or a fallback -- see git-fetched.tsv)
 meta/git-fetched.tsv              tarball | pre-existing:<archive top dir> | sha|preexisting | exact
                                   exact=0: git/<name>/ is a tag/branch standing in for vcs_ref
 meta/MANIFEST.json                machine-readable index (sha256, totals, all of the above)

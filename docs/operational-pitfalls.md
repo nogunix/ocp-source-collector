@@ -678,6 +678,39 @@ Two separate faults showed up in the tree names on the OpenGrok layered listing.
   non-sha `archive/<name>` is now kind `ref`.
 
 
+### ocp-build-data as the last-resort repo source (2026-12)
+
+When neither the labels nor the CSV `repository` name a public repo, both
+resolvers now consult ART's `openshift-eng/ocp-build-data` (branch
+`openshift-<minor>`, cached by `scripts/ocp-build-data.py` under
+`$CASKET_OBD_STORE`, default `$CASKET_WORK/cache/ocp-build-data`, refreshed
+weekly). The join key is `delivery.delivery_repo_names` = the registry path of
+the image (`registry.redhat.io/openshift4/ose-local-storage-rhel9-operator@…`
+→ `openshift4/ose-local-storage-rhel9-operator`); the value is
+`content.source.git.web` (an `openshift-priv` URL is mapped back to
+`openshift/`).
+
+- **Scope is ART-built images only.** 4.20 has 257 image definitions, 15 of
+  them OLM bundle operators (local-storage, nmstate, ptp, …). CNV / ACM / ODF /
+  RHOAI and the other layered products are built outside ART and are not
+  there, so b-operand's z:none count for them does not move.
+- **Repo identity only, never the ref.** The labelled commit (if any) is still
+  tried first and the chain still falls back to tags and `release-<minor>`;
+  `git-fetched.tsv`'s `exact` stays the authority. Provenance: Phase B
+  `git-v2.tsv` col 9 `src_from` (`label|csv|ocp-build-data`, totals in
+  MANIFEST `source_from`); b-operand method `g:ocp-build-data` (`f:` was taken
+  by `f:caa-versions-pin`).
+- **Never fatal.** Unreachable → the stale map is kept, or the fallback is off
+  for that build. `CASKET_OCP_BUILD_DATA=0` disables it. The operand cache's
+  code fingerprint covers `ocp-build-data.py`, but not the map's content: a
+  product restored from cache does not pick up a newly mapped image until
+  `--refresh-operand-cache`.
+- `opm render` was evaluated as a replacement for the `oc image extract
+  --path /configs/` + jq FBC parsing and not adopted: the jq path still covers
+  every schema the catalogs use. Revisit if `olm.deprecations` / complex
+  `skipRange` graphs start costing parser maintenance.
+
+
 ## Upstream link check
 
 ### The checker must walk the pipeline's own fallback chain (2026-09-23)

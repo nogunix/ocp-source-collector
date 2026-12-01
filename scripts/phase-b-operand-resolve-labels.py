@@ -31,8 +31,15 @@ component whose image carries no version label at all -- the apicurio /
 Service Registry images are labelled with nothing usable whatsoever, so the
 only thing tying them to an upstream tag is the CSV version of the operator
 that ships them.
+
+argv[3], when given, is the image reference. With $OBD_MAP pointing at an
+ocp-build-data map (scripts/ocp-build-data.py), it is the key for rule (g):
+when no label or COMPONENT_MAP entry names a repo, ART's own image definition
+can (ART-built operands only; layered products are not in ocp-build-data).
 """
+import importlib.util
 import json
+import os
 import re
 import sys
 
@@ -245,9 +252,22 @@ def parse_version_tag(v: str) -> str:
     return v
 
 
+def obd_lookup(image: str):
+    """(repo, branch, yml) from the ocp-build-data map at $OBD_MAP, or None."""
+    path = os.environ.get("OBD_MAP", "")
+    if not image or not path:
+        return None
+    spec = importlib.util.spec_from_file_location(
+        "obd", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ocp-build-data.py"))
+    obd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(obd)
+    return obd.lookup(obd.load_map(path), image)
+
+
 def main() -> int:
     component = sys.argv[1] if len(sys.argv) > 1 else ""
     csv_ver = parse_version_tag(sys.argv[2]) if len(sys.argv) > 2 else ""
+    image = sys.argv[3] if len(sys.argv) > 3 else ""
     raw = sys.stdin.read()
     try:
         info = json.loads(raw, strict=False)
@@ -334,6 +354,14 @@ def main() -> int:
     # e) github source label with only a version
     if main_src and (oci_ver or up_ver):
         print(f"{main_src}\t\t{oci_ver or up_ver}\te:source-tag")
+        return 0
+    # g) ART's ocp-build-data names the repo (labels named none we could use).
+    #    The ref is whatever commit the labels carry -- tried first, and
+    #    recorded exact only if it really is on github (fetched.tsv) -- with
+    #    the version (or CSV version) driving the tag/branch fallbacks.
+    hit = obd_lookup(image)
+    if hit:
+        print(f"{hit[0]}\t{oci_rev or up_ref}\t{oci_ver or up_ver or csv_ver}\tg:ocp-build-data")
         return 0
     print("\t\t\tz:infra-label" if infra_seen else "\t\t\tz:none")
     return 0

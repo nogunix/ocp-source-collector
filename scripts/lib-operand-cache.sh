@@ -51,6 +51,7 @@ OPERAND_CACHE_SCHEMA=1
 OPERAND_CACHE_CODE_FILES=(
     phase-b-operand-fetch-source.sh
     phase-b-operand-resolve-labels.py
+    ocp-build-data.py
     phase-b-operand-osc-extras.sh
     phase-b-operand-package.sh
     lib-resolve.sh
