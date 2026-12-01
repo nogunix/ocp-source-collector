@@ -10,7 +10,7 @@
 | 操作区分 | 例 | AI の扱い |
 |---|---|---|
 | **Read-only（確認・調査）** | `casket-check.sh`, `registry.py list`, `casket-swap.sh` (dry-run), `casket-cleanup.sh` (dry-run), `systemctl` / `journalctl`, `podman ps` / `logs`, `curl http://localhost:8080/` | **自律実行可**（事前確認不要） |
-| **Non-destructive build（staged 作成）** | `casket-build.sh --phase ... --unit ... --apply`, `casket-auto-update.sh --apply` | **指示があれば実行可**。ただし実行前に `state/auto-update.lock`（他ビルドとの競合）とディスク空き容量（`/` と `/mnt/hdd`）を確認する |
+| **Non-destructive build（staged 作成）** | `casket-build.sh --phase ... --unit ... --apply`, `casket-auto-update.sh --apply` | **指示があれば実行可**。ただし実行前に auto-update が稼働中でないこと（`systemctl --user is-active casket-auto-update.service casket-auto-update-operand.service` / `lslocks` で `state/auto-update.lock` が保持されていないこと）とディスク空き容量（`/` と `/mnt/hdd`）を確認する |
 | **本番反映・削除（要ゲート）** | `sudo ./scripts/casket-swap.sh ... --apply`, `./scripts/casket-cleanup.sh --apply`, `opengrok/scripts/stage-sources.sh --prune-index`, `opengrok/scripts/run-opengrok.sh`, `phase-a-rpm/` 作業物や VM の削除 | **原則 dry-run 結果を提示してユーザー確認後に実行**（ユーザーが明示的に「残りの作業進めて」等と委任した場合、または `sudo` パスワード入力が必要な場合はその旨を明示する） |
 
 > **禁止事項**: `state/registry.json` を手で直接編集しない（必ず `scripts/registry.py` / `casket-*.sh` 経由）。
@@ -79,8 +79,8 @@ curl -s -L -o /dev/null -w "http_code=%{http_code}\n" http://localhost:8080/
 ### Playbook B: `casket-auto-update-operand.service` が途中中断した場合
 `b-operand` は 1 minor あたり 5〜8 時間超かかるため、ホスト再起動や `SIGTERM` で途中中断することがある。
 1. `state/auto-update-operand.last-run` が前回（18日以上前）のまま更新されていないことを確認する。
-2. `a` / `b` の手動ビルドと競合しないこと（`state/auto-update.lock` が空いていること）を確認する。
-3. 再開する（既に `staged` 済みの minor は自動でスキップされ、未完了 minor のみビルドされる）:
+2. `a` / `b` の自動更新・手動ビルドと競合しないこと（`systemctl --user is-active casket-auto-update.service casket-auto-update-operand.service` および `lslocks` で `state/auto-update.lock` が保持されていないこと。※ `state/auto-update.lock` は `flock` 用ファイルのため未実行時もファイル自体は残る）を確認する。
+3. 再開する（既に `staged` 済みの minor は「現在の catalog digest が staged fingerprint と一致する場合のみ」スキップされ、未完了 minor や更新があった minor のみビルドされる）:
    ```bash
    systemctl --user start casket-auto-update-operand.service
    # 進捗監視:
@@ -93,11 +93,12 @@ curl -s -L -o /dev/null -w "http_code=%{http_code}\n" http://localhost:8080/
    ```bash
    ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit>
    ```
-3. 問題なければ `sudo` で本番反映する（`sudo` がパスワード要求する場合はユーザーに案内する）:
+3. 問題なければ `sudo` で本番反映する（`sudo` がパスワード要求する場合はユーザーに案内する。途中で失敗した場合はマウント実体と `registry.json` の整合を確認してから再実行する）:
    ```bash
    sudo ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit> --apply
    ```
-4. swap 後、OpenGrok に反映・孤立 index 整理が必要な場合:
+4. **OpenGrok への反映・孤立 index 整理（別ゲート）**:
+   `stage-sources.sh` は preview モードが無く、実行すると共有の `/srv/opengrok-src` ツリー全体を再構築する。特に `--prune-index` は swap した unit だけでなくホスト全体で孤立した index / xref を削除するため、**実行前に必ずユーザーへ確認を取ってから**実行する:
    ```bash
    ./opengrok/scripts/stage-sources.sh --prune-index
    # 必要に応じて opengrok 再インデックス / 再起動
