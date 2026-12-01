@@ -13,6 +13,6 @@ When asked to operate, maintain, check status, or recover this repository or Ope
    - Read-only checks are autonomous.
    - `casket-build.sh --apply` (`staged` creation) is allowed after confirming no auto-update is active (`systemctl --user is-active` / `lslocks`) and checking free space on `/` and `/mnt/hdd`.
    - Production swaps (`sudo casket-swap.sh --apply`) and retired artifact deletions (`casket-cleanup.sh --apply`) require presenting dry-run output for confirmation unless explicitly delegated.
-   - **OpenGrok `stage-sources.sh` rebuilds the shared staging tree (and `--prune-index` deletes orphaned index/xref data across the host); even under broad delegation, always obtain user approval before running `stage-sources.sh` without `--prune-index`, show the reported orphan list, and obtain separate approval before pruning.**
+   - **OpenGrok `stage-sources.sh` rebuilds the shared staging tree (and `--prune-index` recomputes and deletes orphaned index/xref data across the host); even under broad delegation, always obtain user approval before running `stage-sources.sh` without `--prune-index`, show the reported orphan list, confirm no mount/staging changes occurred in between, and obtain separate approval before pruning.**
    - Never hand-edit `state/registry.json`.
 3. **Wrap-up**: Remove completed items from `handover.md`.

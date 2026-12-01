@@ -9,7 +9,7 @@ For script details, see [docs/operations.md](operations.md). For past incidents 
 
 | Category | Examples | AI Policy |
 |---|---|---|
-| **Read-only (Inspection & Triage)** | `casket-check.sh`, `registry.py list`, `casket-swap.sh` (dry-run), `casket-cleanup.sh` (dry-run), `systemctl` / `journalctl`, `podman ps` / `logs`, `curl http://localhost:8080/` | **Autonomous** (no prior approval needed) |
+| **Read-only (Inspection & Triage)** | `casket-check.sh`, `registry.py list`, `casket-swap.sh` (dry-run), `casket-cleanup.sh` (dry-run), `systemctl status` / `is-active`, `journalctl`, `podman ps` / `logs`, `curl http://localhost:8080/` | **Autonomous** (no prior approval needed) |
 | **Non-destructive build (Create `staged` artifacts)** | `casket-build.sh --phase ... --unit ... --apply`, `casket-auto-update.sh --apply` | **Executable on request**. Before running, verify no auto-update is active (`systemctl --user is-active casket-auto-update.service casket-auto-update-operand.service` / `lslocks` showing `state/auto-update.lock` is not held) and check free disk space on `/` and `/mnt/hdd` |
 | **Production swaps & deletions (Gated)** | `sudo ./scripts/casket-swap.sh ... --apply`, `./scripts/casket-cleanup.sh --apply`, `opengrok/scripts/stage-sources.sh [--prune-index]`, `opengrok/scripts/run-opengrok.sh`, deleting `phase-a-rpm/` workdirs or VMs | **Present dry-run output and get user confirmation first** (except when explicitly delegated; `stage-sources.sh --prune-index` always requires separate approval after showing the orphan list; prompt the user if `sudo` requires a password) |
 
@@ -80,7 +80,7 @@ curl -s -L -o /dev/null -w "http_code=%{http_code}\n" http://localhost:8080/
 Because `b-operand` takes 5-8+ hours per minor, a host reboot or `SIGTERM` can interrupt it mid-run.
 1. Confirm `state/auto-update-operand.last-run` still holds the previous timestamp (>18 days old).
 2. Confirm no `a` / `b` auto-update or manual build is running (`systemctl --user is-active casket-auto-update.service casket-auto-update-operand.service`, and check via `lslocks` that `state/auto-update.lock` is not held; note that the lock file itself persists on disk even when idle).
-3. Resume the service (`staged` minors are skipped **only when** the current catalog digest matches the staged fingerprint; unfinished minors or minors whose digest has changed are built):
+3. When requested/delegated to resume builds, start the service (`staged` minors are skipped **only when** the current catalog digest matches the staged fingerprint; unfinished minors or minors whose digest has changed are built):
    ```bash
    systemctl --user start casket-auto-update-operand.service
    # Follow progress:
@@ -103,7 +103,7 @@ Because `b-operand` takes 5-8+ hours per minor, a host reboot or `SIGTERM` can i
       ```bash
       ./opengrok/scripts/stage-sources.sh
       ```
-   2. Present the reported orphan index / xref list to the user and obtain **separate approval** before running `--prune-index`:
+   2. Present the reported orphan index / xref list to the user, confirm no mount or staging changes occurred since step 1, and obtain **separate approval** before running `--prune-index`:
       ```bash
       ./opengrok/scripts/stage-sources.sh --prune-index
       ```
