@@ -12,6 +12,7 @@ description: Autonomous triage, recovery, and release-maintenance workflow for o
 2. **安全境界**:
    - Read-only（確認系）は自律実行可。
    - `casket-build.sh --apply`（`staged` 作成）は `state/auto-update.lock` と `/`・`/mnt/hdd` の空き容量を確認した上で実行可。
-   - 本番反映（`sudo casket-swap.sh --apply`）・物理削除（`casket-cleanup.sh --apply`）・OpenGrok インデックス削除（`stage-sources.sh --prune-index`）は原則 dry-run 結果を提示して確認を取る（ユーザーから包括的に「残りの作業進めて」と委任された場合を除く）。
+   - 本番反映（`sudo casket-swap.sh --apply`）・物理削除（`casket-cleanup.sh --apply`）は原則 dry-run 結果を提示して確認を取る（ユーザーが明示的に委任した場合を除く）。
+   - **OpenGrok の `--prune-index`（`stage-sources.sh --prune-index`）はホスト全体の孤立 index/xref を削除するため、包括委任であっても必ず `--prune-index` 無しで出力された孤立一覧を提示し、別途承認を得てから実行する。**
    - `state/registry.json` を直接手で編集しない。
 3. **後処理**: 完了した残作業は `handover.md` から整理する。

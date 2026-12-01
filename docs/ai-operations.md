@@ -93,16 +93,24 @@ curl -s -L -o /dev/null -w "http_code=%{http_code}\n" http://localhost:8080/
    ```bash
    ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit>
    ```
-3. 問題なければ `sudo` で本番反映する（`sudo` がパスワード要求する場合はユーザーに案内する。途中で失敗した場合はマウント実体と `registry.json` の整合を確認してから再実行する）:
+3. 問題なければ `sudo` で本番反映する（`sudo` がパスワード要求する場合はユーザーに案内する。途中で失敗した場合はマウント実体と `registry.json` の整合、および再実行対象が承認済みの `entry_id` / artifact であることを確認してから再実行する）:
    ```bash
    sudo ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit> --apply
    ```
-4. **OpenGrok への反映・孤立 index 整理（別ゲート）**:
-   `stage-sources.sh` は preview モードが無く、実行すると共有の `/srv/opengrok-src` ツリー全体を再構築する。特に `--prune-index` は swap した unit だけでなくホスト全体で孤立した index / xref を削除するため、**実行前に必ずユーザーへ確認を取ってから**実行する:
-   ```bash
-   ./opengrok/scripts/stage-sources.sh --prune-index
-   # 必要に応じて opengrok 再インデックス / 再起動
-   ```
+4. **OpenGrok への反映・孤立 index 整理（段階的ゲート）**:
+   `stage-sources.sh` は preview モードが無く、実行すると共有の `/srv/opengrok-src` ツリー全体を再構築する。手順を 2 段階に分けて実行する：
+   1. まず期待するマウントがすべて揃っていること（`systemctl status casket-mounts.service` 等）を確認し、ユーザー承認の上で **`--prune-index` なし** でステージングを実行する：
+      ```bash
+      ./opengrok/scripts/stage-sources.sh
+      ```
+   2. 出力された孤立（orphan）index / xref 一覧をユーザーへ提示し、**別途承認を得てから** `--prune-index` を実行する：
+      ```bash
+      ./opengrok/scripts/stage-sources.sh --prune-index
+      ```
+   3. **コンテナ再作成 / 再インデックス**: Phase A のパッチ追加などで `/srv/sources-*` のマウント構成が変わった場合、通常の `restart` では新しい bind mount がコンテナに反映されない。必ず `run-opengrok.sh` でコンテナを再作成し、新マウント先のソースがインデックス・閲覧できることを確認する：
+      ```bash
+      ./opengrok/scripts/run-opengrok.sh
+      ```
 
 ### Playbook D: retired 成果物の整理（cleanup）
 1. dry-run で 14 日経過済みの削除対象一覧を確認する:
