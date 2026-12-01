@@ -26,8 +26,9 @@
 # A+B on top no longer fit one 72h budget. --phases narrows the run to those
 # phases (still only ones enabled in config/auto-update-phases.txt), and
 # --state NAME gives it its own state/NAME.{last-run,status} so each split
-# run keeps its own cadence. The lock stays shared: registry.py has no locking
-# of its own, so two runs must never interleave registry writes.
+# run keeps its own cadence. The lock stays shared: registry.py now locks its
+# own writes (#18), but two builds still must not run side by side (stage
+# trees, disk budget), so the split runs keep serializing on one lock.
 #
 # Skip logic (why we don't rebuild in a loop while waiting for the swap):
 #   current == live fingerprint    -> fresh, nothing to do
@@ -155,7 +156,7 @@ process_unit() {
         note "$phase" "$unit" fresh "live=$live"; return
     fi
     if [[ "$current" == "$staged" ]]; then
-        note "$phase" "$unit" awaiting-swap "staged=$staged; run casket-swap.sh --phase $phase --unit $unit --apply"; return
+        note "$phase" "$unit" awaiting-swap "staged=$staged; run casket-swap.sh --phase $phase --unit $unit --plan-out FILE, then sudo casket-swap.sh --apply-plan FILE"; return
     fi
     if (( DRY )); then
         note "$phase" "$unit" would-build "current=$current live=${live:-<none>} (dry-run)"; return
