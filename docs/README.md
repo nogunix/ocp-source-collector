@@ -20,6 +20,7 @@ Documentation index for ocp-source-collector.
 | [design-notes.md](design-notes.md) | Design decisions for each phase and their rationale |
 | [operational-pitfalls.md](operational-pitfalls.md) | Hard-won operational lessons and fixes (dependency collection / submodules / OpenGrok / build & storage) |
 | [casket-mcp-design.md](casket-mcp-design.md) | casket-mcp server design notes |
+| [zoekt-evaluation.md](zoekt-evaluation.md) | Zoekt search backend PoC benchmark, MCP integration, and Web UI evaluation |
 
 ## Data (generated)
 

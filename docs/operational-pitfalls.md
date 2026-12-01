@@ -54,6 +54,30 @@ legitimately select different versions.)
 Unpinned requirements (`>=`, or bare names) have no single right answer offline.
 They are NOT silently dropped: the manifest is named in DEPS-uncovered.txt.
 
+Vendored trees fetch nothing but are NOT absent: until 2026-12 `scan_tree`
+skipped any Go/Rust tree with a `vendor/` dir, which left ~145 of Phase A's 150
+Go trees out of DEPS.tsv entirely — invisible to `find_dependency_users`, the
+exact tool used for CVE impact. They are now listed with `status=vendored`
+(Go from `vendor/modules.txt`, which is the *selected* version per module, not
+go.sum's whole graph; a replace onto a local path is skipped). Caskets built
+before that still lack those rows until re-run through `repackage-add-deps.sh`.
+
+Lockfile coverage (`deplib.MANIFESTS`): Cargo.lock, go.sum, package-lock.json,
+npm-shrinkwrap.json, yarn.lock (classic + berry), pnpm-lock.yaml (v5/v6/v9:
+the key format differs per version, and v9 repeats peer variants under
+`snapshots:`, which is ignored), poetry.lock, uv.lock (uses the sdist URL uv
+recorded), Pipfile.lock (`default` only — `develop` does not ship), and
+`*requirements*`. Edge cases were cross-checked against hermeto's package
+managers; hermeto itself is not a drop-in (it needs `.git` and fails fast on an
+unpinned manifest, where this pipeline must be best-effort). poetry/uv/Pipfile
+git sources fetch the github archive at the pinned commit; `directory`/`path`/
+`editable` sources are in-tree and skipped.
+
+`meta/sbom.cdx.json` (CycloneDX 1.5) is written from the same rows as DEPS.tsv:
+one `application` per tree, one `library` per PURL, every lockfile row whether
+its source landed or not (`casket:status` says which). It carries no timestamp
+unless `SOURCE_DATE_EPOCH` is set, so identical input gives identical bytes.
+
 ### One malformed lockfile must never abort a casket
 
 `scan_tree` yields a resolver exception instead of raising it and

@@ -1,0 +1,29 @@
+# Self-contained Zoekt indexer + webserver image for ocp-source-collector.
+# Builds sourcegraph/zoekt with Universal Ctags wired as `universal-ctags`
+# (the binary name go-ctags probes on $PATH) so `-require_ctags` symbol
+# indexing works out of the box.
+FROM registry.fedoraproject.org/fedora:44 AS builder
+
+RUN dnf install -y --setopt=install_weak_deps=False \
+        golang git-core ca-certificates && \
+    dnf clean all
+
+ARG ZOEKT_VERSION=v0.0.0-20261130225742-f85b0cf27ec6
+ENV GOBIN=/out/bin CGO_ENABLED=0
+RUN mkdir -p /out/bin && \
+    go install "github.com/sourcegraph/zoekt/cmd/zoekt-index@${ZOEKT_VERSION}" && \
+    go install "github.com/sourcegraph/zoekt/cmd/zoekt-webserver@${ZOEKT_VERSION}"
+
+FROM registry.fedoraproject.org/fedora:44
+
+RUN dnf install -y --setopt=install_weak_deps=False \
+        ctags ca-certificates && \
+    dnf clean all && \
+    ln -sf /usr/bin/ctags /usr/local/bin/universal-ctags
+
+COPY --from=builder /out/bin/zoekt-index /usr/local/bin/zoekt-index
+COPY --from=builder /out/bin/zoekt-webserver /usr/local/bin/zoekt-webserver
+
+EXPOSE 6070
+ENTRYPOINT ["/usr/local/bin/zoekt-webserver"]
+CMD ["-rpc", "-listen", ":6070", "-index", "/data/index"]

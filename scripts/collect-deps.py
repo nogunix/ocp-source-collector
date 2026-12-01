@@ -14,11 +14,14 @@ deplib.py) and fills:
   <stage>/deps/crates/<name>-<version>/    crates.io .crate archives
   <stage>/deps/npm/<name>@<version>/       tarballs named by package-lock
   <stage>/deps/pypi/<name>-<version>/      PyPI sdists (wheel only as a fallback)
-  <stage>/meta/DEPS.tsv                    component | eco | name | version | dir | status
+  <stage>/meta/DEPS.tsv                    component | manifest | eco | name | version | dir | status
   <stage>/meta/DEPS-uncovered.txt          everything that did NOT land, named
+  <stage>/meta/sbom.cdx.json               the same rows as a CycloneDX SBOM
 
-Trees that already carry their deps (Go/Rust vendor/) are skipped -- the point
-is the ones that do not.
+Trees that already carry their deps (Go/Rust vendor/) fetch nothing -- the point
+is the ones that do not -- but their inventory (vendor/modules.txt, Cargo.lock)
+is still listed in DEPS.tsv and the SBOM with status `vendored`, because a
+vendored dependency ships just the same.
 
 Downloads cache in <store>/../dep-cache and extract once into a shared store
 (default $CASKET_WORK/dep-store); staging is hardlinks, so re-packaging a minor
@@ -29,6 +32,7 @@ import concurrent.futures as cf
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -44,6 +48,7 @@ CASKET_WORK = os.environ.get("CASKET_WORK") or os.path.dirname(
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deplib  # noqa: E402
+import sbomlib  # noqa: E402
 
 UA = "casket-ocp/1.0 (offline source archive)"
 PYPI_JSON = "https://pypi.org/pypi/{name}/{version}/json"
@@ -193,6 +198,43 @@ def link_tree(src, dst):
                     shutil.copy2(os.path.join(dirpath, fn), d)
 
 
+def sbom_name(stage):
+    """Casket name for the SBOM: $CASKET_SBOM_NAME, else the first path part
+    above the pipeline's own dirs (ocp4.20.22/50-out/stage -> ocp4.20.22; a
+    backfill of /srv/sources-ocp-4.20.22 -> sources-ocp-4.20.22)."""
+    if os.environ.get("CASKET_SBOM_NAME"):
+        return os.environ["CASKET_SBOM_NAME"]
+    parts = [p for p in stage.split(os.sep) if p]
+    while len(parts) > 1 and (parts[-1] in ("stage", "staging")
+                              or re.fullmatch(r"\d\d-out", parts[-1])):
+        parts.pop()
+    return parts[-1] if parts else "casket"
+
+
+def write_sbom(out, stage, trees, rows, status):
+    """meta/sbom.cdx.json: DEPS.tsv's rows as CycloneDX, for offline scanners.
+
+    Named after the casket the stage belongs to (see sbom_name()). No
+    timestamp unless SOURCE_DATE_EPOCH is set, so a rebuild of identical
+    input is byte-identical.
+    """
+    meta = os.path.join(out, "meta")
+    os.makedirs(meta, exist_ok=True)
+    name = sbom_name(stage)
+    ts = None
+    if os.environ.get("SOURCE_DATE_EPOCH", "").isdigit():
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                           time.gmtime(int(os.environ["SOURCE_DATE_EPOCH"])))
+    doc = sbomlib.build_sbom(name, trees, rows, status, timestamp=ts)
+    path = os.path.join(meta, "sbom.cdx.json")
+    with open(path + ".tmp", "w") as f:
+        json.dump(doc, f, indent=1, sort_keys=False)
+        f.write("\n")
+    os.replace(path + ".tmp", path)
+    nlib = sum(1 for c in doc["components"] if c["type"] == "library")
+    log(f"wrote meta/sbom.cdx.json ({nlib} packages across {len(trees)} tree(s))")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("stage")
@@ -237,6 +279,7 @@ def main():
     os.makedirs(cache, exist_ok=True)
 
     # ---- resolve every tree
+    trees = []         # every source tree, deps or not (SBOM components)
     rows = []          # (component, manifest, dep)
     barren = []        # (component, manifest) — found, but nothing fetchable in it
     broken = []        # (component, manifest, reason) — resolver/walk blew up
@@ -244,10 +287,12 @@ def main():
         tree = os.path.join(gitroot, comp)
         if not os.path.isdir(tree) or os.path.islink(tree):
             continue
+        trees.append(comp)
         # Per-tree guard on top of the per-manifest one in scan_tree: a walk
         # error (unreadable dir, decode failure) must cost this tree only.
         try:
-            for manifest, dep in deplib.scan_tree(tree, max_depth=args.max_depth):
+            for manifest, dep in deplib.scan_tree(tree, max_depth=args.max_depth,
+                                                   include_vendored=True):
                 if dep is None:
                     barren.append((comp, manifest))
                 elif isinstance(dep, BaseException):
@@ -263,13 +308,17 @@ def main():
     if not rows:
         log(f"no resolvable dependency manifests found "
             f"({len(barren)} unresolvable, {len(broken)} broken)")
+        write_sbom(out, stage, trees, rows, {})
         return 0
 
     uniq = {}
     for _comp, _man, dep in rows:
+        if dep[3] == deplib.VENDORED:
+            continue                      # in-tree already: listed, not fetched
         uniq.setdefault(dep[4] or f"?{dep[0]}/{dep[1]}", dep)
+    nvend = sum(1 for r in rows if r[2][3] == deplib.VENDORED)
     log(f"{len(rows)} dep refs from {len({r[0] for r in rows})} tree(s) "
-        f"-> {len(uniq)} unique archives")
+        f"({nvend} vendored in-tree) -> {len(uniq)} unique archives to fetch")
 
     # ---- fetch + extract into the shared store
     status = {}
@@ -301,8 +350,11 @@ def main():
         for comp, man, dep in sorted(rows):
             eco, name, version, _url, dest, _strip = dep
             f.write(f"{comp}\t{man}\t{eco}\t{name}\t{version}\t{dest or '-'}\t"
-                    f"{status.get(dest, 'unresolved')}\n")
-    bad = [(c, m, d) for c, m, d in rows if not status.get(d[4], "").startswith("ok")]
+                    f"{sbomlib.row_status(dep, status)}\n")
+    write_sbom(out, stage, trees, rows, status)
+    bad = [(c, m, d) for c, m, d in rows
+           if sbomlib.row_status(d, status) not in ("vendored",)
+           and not status.get(d[4], "").startswith("ok")]
     unc = os.path.join(meta, "DEPS-uncovered.txt")
     if bad or barren or broken:
         with open(unc, "w") as f:

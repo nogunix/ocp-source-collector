@@ -6,6 +6,7 @@ confined to ROOTS via path validation.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -26,6 +27,8 @@ SRV = "/srv"
 # (a / a-rpm / b / b-certified / b-community / b-operand) since 2026-06-08.
 OPENGROK_URL = os.environ.get("OPENGROK_URL", "http://localhost:8080").rstrip("/")
 OPENGROK_SRC = os.environ.get("OPENGROK_SRC", "/srv/opengrok-src")
+# Zoekt (optional lightweight trigram + ctags search backend alongside OpenGrok).
+ZOEKT_URL = os.environ.get("ZOEKT_URL", "http://localhost:6070").rstrip("/")
 # This checkout (parent of mcp/), not $HOME: the repo directory is renameable.
 CASKET_WORK = os.environ.get("CASKET_WORK") or os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))
@@ -389,20 +392,28 @@ _RG_SLOW_NOTE = ("Whole-mount ripgrep is impractical here (~2 min: squashfs-xz "
 def search_text(query: str, version: str | None = None, path: str | None = None,
                 max_results: int = 100, ignore_case: bool = True,
                 engine: str = "auto", project: str | None = None) -> dict:
-    """Full-text search. engine: "auto" (OpenGrok if up, else require a path),
-    "opengrok", or "ripgrep". An explicit `path` always uses ripgrep (fast).
-    OpenGrok covers every phase (incl. b-operand and the catalog caskets).
-    Broad ripgrep over whole mounts is refused (too slow) — scope with a path
-    or use OpenGrok."""
+    """Full-text search. engine: "auto" (OpenGrok if up, else Zoekt if up,
+    else require a path), "opengrok", "zoekt", or "ripgrep". An explicit `path`
+    always uses ripgrep (fast). Broad ripgrep over whole mounts is refused
+    (too slow) — scope with a path or use OpenGrok/Zoekt."""
     if path:  # scoped ripgrep — fast, all phases
         return _rg_search_text(query, version, path, max_results, ignore_case)
+    if engine == "zoekt":
+        if not zoekt_up():
+            return {"backend": "zoekt", "query": query, "count": 0, "results": [],
+                    "error": f"Zoekt is not running at {ZOEKT_URL}"}
+        return zoekt_search("full", query, project, max_results, ignore_case)
     if engine in ("auto", "opengrok") and opengrok_up():
         og = opengrok_search("full", query, project, max_results)
         if "error" not in og:
             return og
         if engine == "opengrok":
             return og  # surface the error rather than a 2-min scan
-    # No path, OpenGrok unavailable/not requested -> don't scan whole mounts.
+    if engine == "auto" and zoekt_up():
+        zk = zoekt_search("full", query, project, max_results, ignore_case)
+        if "error" not in zk:
+            return zk
+    # No path, OpenGrok/Zoekt unavailable/not requested -> don't scan whole mounts.
     return {"backend": "none", "query": query, "count": 0, "results": [],
             "error": _RG_SLOW_NOTE}
 
@@ -476,6 +487,105 @@ def opengrok_search(mode: str, query: str, projects: str | None = None,
             "count": len(results), "results": results}
 
 
+# -------------------------------------------------------------------- zoekt
+def zoekt_up(timeout: float = 3.0) -> bool:
+    """Reachability check for zoekt-webserver's /api/search JSON endpoint."""
+    payload = json.dumps({"Q": "r:^__ping__$", "Opts": {"MaxDocDisplayCount": 1}}).encode()
+    req = urllib.request.Request(
+        ZOEKT_URL + "/api/search",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        urllib.request.urlopen(req, timeout=timeout)
+        return True
+    except urllib.error.HTTPError:
+        return True
+    except Exception:
+        return False
+
+
+def _zoekt_resolve_path(repo: str, fname: str) -> str:
+    """Map Zoekt (Repository, FileName) back to an on-disk casket path."""
+    if repo.startswith("sources-"):
+        return os.path.realpath(os.path.join(SRV, repo, fname))
+    return os.path.realpath(os.path.join(OPENGROK_SRC, repo, fname))
+
+
+def zoekt_search(mode: str, query: str, project: str | None = None,
+                 max_results: int = 50, ignore_case: bool = True,
+                 timeout: float = 20.0) -> dict:
+    """Search via zoekt-webserver POST /api/search.
+    mode: full | def (Universal Ctags sym: query). Returns results in the same
+    shape as opengrok_search plus compact Zoekt stats."""
+    if mode not in ("full", "def"):
+        return {"error": f"bad mode: {mode}", "backend": "zoekt"}
+    parts: list[str] = []
+    if project:
+        parts.append(f"r:^{re.escape(project)}$")
+    if mode == "def":
+        parts.append(f"sym:{query}")
+    else:
+        parts.append("case:no" if ignore_case else "case:yes")
+        parts.append(query)
+    zoekt_q = " ".join(parts)
+    payload = json.dumps({
+        "Q": zoekt_q,
+        "Opts": {"MaxDocDisplayCount": max_results},
+    }).encode()
+    req = urllib.request.Request(
+        ZOEKT_URL + "/api/search",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.load(r)
+    except Exception as e:
+        return {"error": f"zoekt unreachable: {e}", "backend": "zoekt"}
+    res_obj = data.get("Result") or {}
+    results: list[dict] = []
+    for fobj in res_obj.get("Files") or []:
+        repo = fobj.get("Repository", "")
+        fname = fobj.get("FileName", "")
+        real = _zoekt_resolve_path(repo, fname)
+        lang = fobj.get("Language", "")
+        for lm in fobj.get("LineMatches") or []:
+            raw_line = lm.get("Line", "")
+            try:
+                text = base64.b64decode(raw_line).decode("utf-8", errors="replace").strip()
+            except Exception:
+                text = str(raw_line).strip()
+            ln = lm.get("LineNumber") or 0
+            results.append({
+                "path": real,
+                "repository": repo,
+                "language": lang,
+                "line": ln,
+                "text": text,
+            })
+            if len(results) >= max_results:
+                break
+        if len(results) >= max_results:
+            break
+    duration_ns = res_obj.get("Duration") or 0
+    return {
+        "backend": "zoekt",
+        "mode": mode,
+        "query": query,
+        "zoekt_query": zoekt_q,
+        "count": len(results),
+        "stats": {
+            "duration_ms": round(duration_ns / 1_000_000, 2),
+            "file_count": res_obj.get("FileCount", 0),
+            "match_count": res_obj.get("MatchCount", 0),
+        },
+        "results": results,
+    }
+
+
 def _rg_def_fallback(name: str, path: str) -> dict:
     """Approximate 'definition' search with ripgrep within a scoped path (only —
     whole-mount scan is too slow on squashfs-xz). Declaration keywords only."""
@@ -487,19 +597,31 @@ def _rg_def_fallback(name: str, path: str) -> dict:
 
 
 def search_symbol(name: str, project: str | None = None,
-                  path: str | None = None) -> dict:
-    """Definition search (OpenGrok 'def') across all phases (b-operand =
-    projects `layered-<minor>`; catalogs = `certified-`/`community-<minor>`).
-    When OpenGrok is down, falls back to a scoped ripgrep approximation only
-    if `path` is given (resolve_repo first) — it will not scan whole mounts."""
-    if opengrok_up():
+                  path: str | None = None, engine: str = "auto") -> dict:
+    """Definition search across all phases. engine: "auto" (OpenGrok 'def' if
+    up, else Zoekt 'sym:' if up, else scoped ripgrep if `path` is given),
+    "opengrok", or "zoekt"."""
+    if engine == "zoekt":
+        if zoekt_up():
+            return zoekt_search("def", name, project)
+        if path:
+            return _rg_def_fallback(name, path)
+        return {"backend": "zoekt", "query": name, "count": 0, "results": [],
+                "error": f"Zoekt is not running at {ZOEKT_URL}"}
+    if engine in ("auto", "opengrok") and opengrok_up():
         og = opengrok_search("def", name, project)
         if "error" not in og:
             return og
+        if engine == "opengrok":
+            return og
+    if engine == "auto" and zoekt_up():
+        zk = zoekt_search("def", name, project)
+        if "error" not in zk:
+            return zk
     if path:
         return _rg_def_fallback(name, path)
     return {"backend": "none", "query": name, "count": 0, "results": [],
-            "error": ("OpenGrok is down (needed for broad symbol search). Start "
+            "error": ("OpenGrok and Zoekt are down (needed for broad symbol search). Start "
                       "../opengrok/scripts/run-opengrok.sh, or pass `path` (from "
                       "resolve_repo) for a scoped ripgrep definition approximation.")}
 
