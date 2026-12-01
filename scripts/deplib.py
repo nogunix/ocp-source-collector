@@ -29,6 +29,9 @@ import re
 CRATES_IO = "https://static.crates.io/crates/{n}/{n}-{v}.crate"
 GOPROXY = os.environ.get("GOPROXY_BASE", "https://proxy.golang.org")
 GITHUB_PREFIX = "https://github.com/"
+# Dep.url sentinel: the dependency ships in-tree (vendor/), nothing to fetch --
+# but it IS shipped, so it belongs in DEPS.tsv and the SBOM.
+VENDORED = "vendored"
 
 
 def _dep(eco, name, version, url, dest, strip):
@@ -133,6 +136,37 @@ def resolve_go_sum(text):
             for mod, ver in sorted(best.items())]
 
 
+def resolve_go_vendor_modules(text):
+    """vendor/modules.txt -> the module versions actually compiled in.
+
+    Lines are `# <module> <version>`, or `# <module> [<version>] => <repl>
+    [<version>]` for a replace. The replacement is what ships; a replace onto a
+    local path (`=> ./staging/...`) is in-tree code with no version of its own.
+    Unlike go.sum this lists exactly one version per module (the selected one).
+    """
+    out = []
+    seen = set()
+    for line in text.splitlines():
+        if not line.startswith("# "):
+            continue          # "## explicit" markers and package lines
+        lhs, arrow, rhs = line[2:].partition("=>")
+        if arrow:
+            r = rhs.split()
+            if len(r) != 2 or r[0].startswith((".", "/")):
+                continue
+            mod, ver = r
+        else:
+            parts = lhs.split()
+            if len(parts) != 2:
+                continue
+            mod, ver = parts
+        if (mod, ver) in seen:
+            continue
+        seen.add((mod, ver))
+        out.append(_dep("go", mod, ver, VENDORED, "", "0"))
+    return out
+
+
 # --------------------------------------------------------------------- node
 def resolve_npm_lock(text):
     """package-lock.json (v1 dependencies / v2+ packages) -> registry tarballs.
@@ -229,6 +263,80 @@ def resolve_yarn_lock(text):
     return out
 
 
+_PNPM_KEY = re.compile(r"""^  ['"]?([^'"\s][^'"]*?)['"]?:\s*$""")
+_PNPM_TARBALL = re.compile(r"tarball:\s*['\"]?([^,}'\"\s]+)")
+
+
+def _pnpm_key(key):
+    """Split a pnpm `packages:` key into (name, version), across lock dialects.
+
+      v5    /name/1.2.3   /@scope/name/1.2.3_peer@1.0.0
+      v6    /name@1.2.3   /@scope/name@1.2.3(peer@1.0.0)
+      v9    name@1.2.3    '@scope/name@1.2.3'
+    """
+    key = key.lstrip("/")
+    if "@" in key[1:]:                                # v6 / v9: name@version
+        at = key.index("@", 1)
+        name, ver = key[:at], key[at + 1:].split("(", 1)[0]
+        # a valid npm name has no '/' (or exactly one, when scoped); more means
+        # the '@' was a v5 peer suffix (`/@babel/core/7.24.0_supports-color@8`)
+        if name.count("/") == (1 if name.startswith("@") else 0):
+            return name, ver
+    head = key.split("_", 1)[0]                       # v5: name/version_peer
+    if "/" not in head:
+        return "", ""
+    return tuple(head.rsplit("/", 1))
+
+
+def resolve_pnpm_lock(text):
+    """pnpm-lock.yaml -> registry tarballs (line scan: no YAML parser needed).
+
+    Only the top-level `packages:` section names real packages (v9 moved peer
+    variants to `snapshots:`). A non-registry entry (link:/file:/git) has a
+    non-numeric version; it is kept only when pnpm recorded a tarball URL.
+    """
+    out = []
+    seen = set()
+
+    def flush(cur):
+        if not cur:
+            return
+        name, ver, tarball = cur
+        if not name or not ver:
+            return
+        if tarball and tarball.startswith("http"):
+            url = tarball
+        elif ver[:1].isdigit():
+            url = npm_tarball_url(name, ver)
+        else:
+            return
+        if (name, ver) in seen:
+            return
+        seen.add((name, ver))
+        out.append(_dep("npm", name, ver, url, f"npm/{name}@{ver}", "1"))
+
+    in_pkgs, cur = False, None
+    for line in text.splitlines():
+        if line and not line[0].isspace():
+            flush(cur)
+            cur = None
+            in_pkgs = line.rstrip() == "packages:"
+            continue
+        if not in_pkgs:
+            continue
+        m = _PNPM_KEY.match(line)
+        if m:
+            flush(cur)
+            name, ver = _pnpm_key(m.group(1))
+            cur = [name, ver, ""]
+            continue
+        t = _PNPM_TARBALL.search(line)
+        if cur and t:
+            cur[2] = t.group(1)
+    flush(cur)
+    return out
+
+
 # ------------------------------------------------------------------- python
 _REQ_PIN = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*==\s*([A-Za-z0-9][A-Za-z0-9.*+!-]*)")
 
@@ -256,21 +364,107 @@ def resolve_python_requirements(text):
     return out
 
 
+def _github_git_dep(eco, name, ver, repo, sha, prefix):
+    """A git-sourced dep: a github archive when we can pin it, else unsupported."""
+    repo = repo.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    repo = repo.removeprefix("git+").removesuffix(".git")
+    if not repo.startswith(GITHUB_PREFIX) or not sha:
+        return _dep(eco, name, ver, repo, "", "0")
+    return _dep(eco, name, ver, f"{repo}/archive/{sha}.tar.gz",
+                f"{prefix}/{repo.split('/')[-1]}-g{sha[:12]}", "1")
+
+
+def _toml_blocks(text):
+    """`[[package]]` tables of a lockfile, as raw text (no TOML parser needed)."""
+    return re.split(r"^\[\[package\]\]\s*$", text, flags=re.M)[1:]
+
+
 def resolve_poetry_lock(text):
-    """poetry.lock -> PyPI (exact versions, so every entry resolves)."""
+    """poetry.lock -> PyPI (exact versions, so every entry resolves).
+
+    A `[package.source]` table moves the package off PyPI: `git` is fetched from
+    github at `resolved_reference`; `directory`/`file` are in-tree; `url` is a
+    direct archive. `legacy` (a private index) still tries PyPI by name.
+    """
     out = []
     seen = set()
-    for block in text.split("[[package]]"):
-        name = re.search(r'^name = "(.*)"$', block, re.M)
-        ver = re.search(r'^version = "(.*)"$', block, re.M)
+    for block in _toml_blocks(text):
+        head, _, source = block.partition("[package.source]")
+        name = re.search(r'^name = "(.*)"$', head, re.M)
+        ver = re.search(r'^version = "(.*)"$', head, re.M)
         if not name or not ver:
             continue
-        key = (name.group(1).lower(), ver.group(1))
+        n, v = name.group(1), ver.group(1)
+        key = (n.lower(), v)
         if key in seen:
             continue
         seen.add(key)
-        out.append(_dep("pypi", name.group(1), ver.group(1), "pypi-api",
-                        f"pypi/{name.group(1)}-{ver.group(1)}", "1"))
+        stype = _field(source, "type") if source else ""
+        if stype == "git":
+            out.append(_github_git_dep("pypi", n, v, _field(source, "url"),
+                                       _field(source, "resolved_reference"), "pypi"))
+        elif stype in ("directory", "file"):
+            continue
+        elif stype == "url":
+            out.append(_dep("pypi", n, v, _field(source, "url"), f"pypi/{n}-{v}", "1"))
+        else:
+            out.append(_dep("pypi", n, v, "pypi-api", f"pypi/{n}-{v}", "1"))
+    return out
+
+
+_UV_SOURCE = re.compile(r'^source = \{\s*(\w+)\s*=\s*"([^"]*)"', re.M)
+_UV_SDIST = re.compile(r'^sdist = \{[^}]*?url = "([^"]+)"', re.M)
+
+
+def resolve_uv_lock(text):
+    """uv.lock -> the sdist URL uv already recorded (PyPI API as a fallback).
+
+    `editable`/`virtual`/`directory`/`path` sources are the project itself or
+    in-tree; `git` sources are `<url>?rev=..#<sha>`.
+    """
+    out = []
+    seen = set()
+    for block in _toml_blocks(text):
+        n, v = _field(block, "name"), _field(block, "version")
+        src = _UV_SOURCE.search(block)
+        if not n or not v or not src:
+            continue
+        kind, loc = src.group(1), src.group(2)
+        if (n.lower(), v) in seen:
+            continue
+        if kind == "git":
+            sha = loc.split("#", 1)[1] if "#" in loc else ""
+            dep = _github_git_dep("pypi", n, v, loc, sha, "pypi")
+        elif kind in ("registry", "url"):
+            sd = _UV_SDIST.search(block)
+            url = sd.group(1) if sd else (loc if kind == "url" else "pypi-api")
+            dep = _dep("pypi", n, v, url, f"pypi/{n}-{v}", "1")
+        else:
+            continue
+        seen.add((n.lower(), v))
+        out.append(dep)
+    return out
+
+
+def resolve_pipfile_lock(text):
+    """Pipfile.lock -> PyPI for the `default` section (what ships; not `develop`)."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    out = []
+    pkgs = data.get("default") if isinstance(data, dict) else None
+    for name, meta in sorted((pkgs or {}).items()):
+        if not isinstance(meta, dict) or not isinstance(name, str):
+            continue
+        ver = meta.get("version")
+        if isinstance(meta.get("git"), str):
+            ref = meta.get("ref") if isinstance(meta.get("ref"), str) else ""
+            # a git entry has no version of its own; the pinned ref stands in
+            out.append(_github_git_dep("pypi", name, ref or "-", meta["git"], ref, "pypi"))
+        elif isinstance(ver, str) and ver.startswith("=="):
+            v = ver[2:]
+            out.append(_dep("pypi", name, v, "pypi-api", f"pypi/{name}-{v}", "1"))
     return out
 
 
@@ -284,7 +478,10 @@ MANIFESTS = [
     ("package-lock.json", resolve_npm_lock),
     ("npm-shrinkwrap.json", resolve_npm_lock),
     ("yarn.lock", resolve_yarn_lock),
+    ("pnpm-lock.yaml", resolve_pnpm_lock),
     ("poetry.lock", resolve_poetry_lock),
+    ("uv.lock", resolve_uv_lock),
+    ("Pipfile.lock", resolve_pipfile_lock),
     ("*requirements*.txt", resolve_python_requirements),
     ("*requirements*", resolve_python_requirements),
 ]
@@ -293,11 +490,28 @@ MANIFESTS = [
 VENDORED_MARKER = {"go.sum": "vendor", "Cargo.lock": "vendor"}
 
 
-def scan_tree(root, max_depth=2):
+def _vendored_inventory(pattern, dirpath, resolver):
+    """For a vendored tree: (manifest_path, resolver) whose Deps say what ships.
+
+    Go: vendor/modules.txt (the selected versions, not go.sum's whole graph).
+    Rust: Cargo.lock itself -- `cargo vendor` copies exactly the locked crates.
+    Every Dep comes back with url=VENDORED and no dest: nothing to fetch.
+    """
+    if pattern == "go.sum":
+        path, base = os.path.join(dirpath, "vendor", "modules.txt"), resolve_go_vendor_modules
+    else:
+        path, base = None, resolver
+
+    def inventory(text):
+        return [_dep(d[0], d[1], d[2], VENDORED, "", "0") for d in base(text)]
+    return path, inventory
+
+
+def scan_tree(root, max_depth=2, include_vendored=False):
     """Walk one collected source tree; yield (manifest_relpath, item) rows.
 
     item is one of:
-      Dep tuple      a dependency to fetch
+      Dep tuple      a dependency to fetch (url=VENDORED: already in-tree)
       None           manifest found, but nothing fetchable in it (unpinned)
       Exception      the resolver blew up on this manifest
 
@@ -305,6 +519,11 @@ def scan_tree(root, max_depth=2):
     abort the whole casket (a `"resolved": false` in one community operator's
     package-lock took down seven caskets in the 2026-07-26 fleet run). One bad
     manifest may cost its own dependencies -- it must not cost the other 40,000.
+
+    A vendored Go/Rust tree has nothing to fetch, so by default it yields
+    nothing. include_vendored=True yields its inventory instead (VENDORED Deps),
+    because a vendored dependency still ships: without it DEPS.tsv and the SBOM
+    would miss ~145 of Phase A's 150 Go trees.
 
     Depth-limited because a big repo can carry hundreds of nested test
     manifests, and those are not what ships in the product image.
@@ -322,10 +541,16 @@ def scan_tree(root, max_depth=2):
                 if fn in done:
                     continue          # first pattern that matches a file wins
                 done.add(fn)
+                path = os.path.join(dirpath, fn)
                 marker = VENDORED_MARKER.get(pattern)
                 if marker and os.path.isdir(os.path.join(dirpath, marker)):
-                    continue  # deps already in-tree
-                path = os.path.join(dirpath, fn)
+                    if not include_vendored:
+                        continue  # deps already in-tree
+                    alt, resolver = _vendored_inventory(pattern, dirpath, resolver)
+                    if alt:
+                        if not os.path.isfile(alt):
+                            continue  # vendor/ without modules.txt: nothing to read
+                        path = alt
                 if os.path.islink(path) or os.path.getsize(path) > 32 * 1024 * 1024:
                     continue
                 try:

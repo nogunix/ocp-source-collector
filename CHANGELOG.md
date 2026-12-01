@@ -4,6 +4,17 @@ This project does not use version tags, so entries are grouped by date (newest f
 
 ## 2026-12-01
 
+- **CycloneDX SBOM per casket, more lockfiles, vendored deps listed** (#32).
+  `collect-deps.py` now writes `meta/sbom.cdx.json` (CycloneDX 1.5,
+  PURL-normalized, one component per source tree with `dependsOn` edges) next
+  to DEPS.tsv, so OSV-Scanner / Grype / Dependency-Track can scan a mounted
+  casket offline. `deplib.py` gains `pnpm-lock.yaml` (v5/v6/v9), `uv.lock` and
+  `Pipfile.lock`; poetry `git`/`directory`/`url` sources no longer go to PyPI.
+  Vendored Go/Rust trees, previously skipped outright, are listed in DEPS.tsv
+  and the SBOM with `status=vendored` (Go from `vendor/modules.txt`), and
+  `find_dependency_users` reports them as `selected` with the in-tree
+  `vendor/` copy as `dep_source`. Existing caskets pick this up via
+  `repackage-add-deps.sh`.
 - **OpenGrok: propagated source mount, atomic staging, `--dry-run`, indexer
   API token** (#21). `run-opengrok.sh` binds the casket parent (`/srv`) once
   with `ro,rslave` instead of one `rprivate` bind per casket, so host-side
