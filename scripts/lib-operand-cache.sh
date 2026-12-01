@@ -58,6 +58,7 @@ OPERAND_CACHE_CODE_FILES=(
     submodulelib.py
     collect-deps.py
     deplib.py
+    sbomlib.py
     build-source-index.py
 )
 
