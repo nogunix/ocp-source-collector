@@ -78,12 +78,18 @@ resolve_one() {
     local info res
     info=$(oc image info --registry-config="$AUTHFILE" --filter-by-os="$ARCH_FILTER" \
            --output=json "$image" 2>/dev/null) || info=""
-    res=$(printf '%s' "$info" | python3 "$RESOLVER" "$comp" "$CSV_VER")
+    res=$(printf '%s' "$info" | python3 "$RESOLVER" "$comp" "$CSV_VER" "$image")
     # res: src \t ref \t version \t method
     printf '%s\t%s\t%s\n' "$comp" "$image" "$res"
 }
+# ART's ocp-build-data as the last-resort repo source (resolver rule g).
+# Empty when disabled (CASKET_OCP_BUILD_DATA=0) or unreachable with no cache.
+OBD_MAP=""
+if [[ "${CASKET_OCP_BUILD_DATA:-1}" != "0" ]]; then
+    OBD_MAP="$(python3 "$SCRIPT_DIR/ocp-build-data.py" map -m "$MINOR" || true)"
+fi
 export -f resolve_one
-export AUTHFILE ARCH_FILTER RESOLVER CSV_VER
+export AUTHFILE ARCH_FILTER RESOLVER CSV_VER OBD_MAP
 
 < "$IMAGES_TSV" xargs -P "$JOBS" -L 1 -d '\n' bash -c '
     IFS=$'"'"'\t'"'"' read -r comp image <<<"$0"

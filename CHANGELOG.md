@@ -4,6 +4,16 @@ This project does not use version tags, so entries are grouped by date (newest f
 
 ## 2026-12-01
 
+- **ocp-build-data as fallback repo resolver** (#31). New
+  `scripts/ocp-build-data.py` caches ART's `openshift-eng/ocp-build-data`
+  (`openshift-<minor>`) and maps each image's registry path
+  (`delivery_repo_names`) to its declared public repo. Phase B `resolve-v2`
+  uses it after label → CSV `repository` and records where every repo came
+  from in `git-v2.tsv` col 9 `src_from` (MANIFEST `totals.source_from`);
+  b-operand's resolver gains rule `g:ocp-build-data`. Repo identity only: the
+  ref chain and `git-fetched.tsv`'s exact flag are unchanged. Covers ART-built
+  images only (not CNV/ACM/ODF). Non-fatal; `CASKET_OCP_BUILD_DATA=0`
+  disables it, `CASKET_OBD_STORE` moves the cache.
 - **OpenGrok: propagated source mount, atomic staging, `--dry-run`, indexer
   API token** (#21). `run-opengrok.sh` binds the casket parent (`/srv`) once
   with `ro,rslave` instead of one `rprivate` bind per casket, so host-side

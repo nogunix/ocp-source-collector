@@ -14,6 +14,8 @@
 # Outputs:
 #   00-discover/containers-v2.tsv   op TAB bundle TAB containerImage TAB version TAB csv_repo
 #   00-discover/git-v2.tsv          op TAB src_url TAB ref TAB tarball TAB version TAB strategy
+#                                   TAB csv_repo TAB label_src TAB src_from
+#                                   (src_from: label | csv | ocp-build-data | none)
 #   20-git/<name>-<short>.tar.gz    new tarballs added in place
 #   20-git/fetch-v2.log
 
@@ -130,13 +132,24 @@ PY
 #   1. label org.opencontainers.image.source (github)   from labels.tsv
 #   2. label io.openshift.build.source-location (github)  (already merged in labels.tsv)
 #   3. label url (github)                                  (already merged in labels.tsv)
-#   4. CSV csv_repo (NEW)
+#   4. CSV csv_repo
+#   5. ART's ocp-build-data (images/*.yml delivery_repo_names -> git.web), for
+#      the operators ART builds itself (scripts/ocp-build-data.py). Repo only:
+#      the ref stays the labelled commit (if any), so candidate_source_urls
+#      still decides exact vs approximate. CASKET_OCP_BUILD_DATA=0 disables.
 # vcs_ref priority kept as: label org.opencontainers.image.revision || vcs-ref ||
 #                            io.openshift.build.commit.id
+OBD_MAP=""
+if [[ "${CASKET_OCP_BUILD_DATA:-1}" != "0" ]]; then
+    OBD_MAP="$(python3 "$SCRIPT_DIR/ocp-build-data.py" map -m "$MINOR" || true)"
+fi
 log "resolving src_url + vcs_ref for each operator"
-python3 - "$DISC" <<'PY'
-import sys, os
-disc = sys.argv[1]
+python3 - "$DISC" "$OBD_MAP" "$SCRIPT_DIR" <<'PY'
+import importlib.util, sys, os
+disc, obd_path, script_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+spec = importlib.util.spec_from_file_location("obd", os.path.join(script_dir, "ocp-build-data.py"))
+obd = importlib.util.module_from_spec(spec); spec.loader.exec_module(obd)
+obd_map = obd.load_map(obd_path)
 labels = {}
 for line in open(f"{disc}/labels.tsv"):
     p = line.rstrip("\n").split("\t")
@@ -152,9 +165,13 @@ for line in open(f"{disc}/containers-v2.tsv"):
     op, bundle, image, ver, csv_repo = p
     src, ref, lver = labels.get(image, ("", "", ""))
     final_ver = lver or ver
-    final_src = src if src else csv_repo
+    final_src, src_from = (src, "label") if src else (csv_repo, "csv") if csv_repo else ("", "none")
     if not final_src:
-        out.append((op, final_src, ref, "NO_SOURCE", final_ver, "none", csv_repo, src))
+        hit = obd.lookup(obd_map, image)
+        if hit:
+            final_src, src_from = hit[0], "ocp-build-data"
+    if not final_src:
+        out.append((op, final_src, ref, "NO_SOURCE", final_ver, "none", csv_repo, src, src_from))
         continue
     # ref may be empty — we'll still try branch/tag fallbacks. Use "head"
     # placeholder so the filename is stable.
@@ -163,7 +180,7 @@ for line in open(f"{disc}/containers-v2.tsv"):
     if key not in seen_key:
         short = effective_ref[:12]
         seen_key[key] = f"{op}-{short}.tar.gz"
-    out.append((op, final_src, ref, seen_key[key], final_ver, "pending", csv_repo, src))
+    out.append((op, final_src, ref, seen_key[key], final_ver, "pending", csv_repo, src, src_from))
 
 with open(f"{disc}/git-v2.tsv", "w") as f:
     for row in out:
@@ -172,8 +189,11 @@ with open(f"{disc}/git-v2.tsv", "w") as f:
 n_total = len(out)
 n_nosrc = sum(1 for r in out if r[3] == "NO_SOURCE")
 n_unique = len({(r[1], r[2]) for r in out if r[3] != "NO_SOURCE"})
-n_csv_rescued = sum(1 for r in out if r[3] != "NO_SOURCE" and not r[7] and r[6])
-print(f"git-v2.tsv: total={n_total} no_source={n_nosrc} unique_targets={n_unique} csv_rescued={n_csv_rescued}")
+n_csv_rescued = sum(1 for r in out if r[8] == "csv")
+n_obd_rescued = sum(1 for r in out if r[8] == "ocp-build-data")
+print(f"git-v2.tsv: total={n_total} no_source={n_nosrc} unique_targets={n_unique} "
+      f"csv_rescued={n_csv_rescued} obd_rescued={n_obd_rescued} "
+      f"(ocp-build-data map: {len(obd_map)} keys)")
 PY
 
 # Step 3: fetch all unique (src, ref) targets we don't already have on disk.
