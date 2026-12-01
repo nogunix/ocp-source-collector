@@ -250,8 +250,8 @@ that was ~100-200G of SSD per month against 648G free. Capped-out patches stay
 mounted and stay searchable via ripgrep/casket-mcp — only the index skips them,
 so patch-to-patch diffing within one minor now goes through casket-mcp instead
 of the web UI. Dropping a patch orphans its `/srv/opengrok-data/{index,xref}/
-<proj>`; `stage-sources.sh` reports those and deletes them with
-`--prune-index`. Pure logic in `opengrok/scripts/lib-stage.sh`, tests in
+<proj>`; `stage-sources.sh` reports those and deletes them via a
+reviewed prune plan (`--plan-out` / `--apply-plan`, opengrok/README.md). Pure logic in `opengrok/scripts/lib-stage.sh`, tests in
 `tests/test_stage.sh` (the trap: `sort -V`, not lexical — 4.22.10 outranks
 4.22.5, and a lexical sort would drop the newest z-stream).
 

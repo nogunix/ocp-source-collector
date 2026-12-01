@@ -11,7 +11,7 @@ For script details, see [docs/operations.md](operations.md). For past incidents 
 |---|---|---|
 | **Read-only (Inspection & Triage)** | `casket-check.sh`, `registry.py list`, `casket-swap.sh` (dry-run), `casket-cleanup.sh` (dry-run), `opengrok/scripts/stage-sources.sh --dry-run`, `systemctl status` / `is-active`, `journalctl`, `podman ps` / `logs`, `curl http://localhost:8080/` | **Autonomous** (no prior approval needed) |
 | **Non-destructive build (Create `staged` artifacts)** | `casket-build.sh --phase ... --unit ... --apply`, `casket-auto-update.sh --apply` | **Executable on request**. `casket-build.sh --apply` acquires the same exclusive lock on `state/auto-update.lock` as `casket-auto-update.sh` (exits immediately if held). Before running, also check free disk space on `/` and `/mnt/hdd` |
-| **Production swaps & deletions (Gated)** | `sudo ./scripts/casket-swap.sh ... --apply`, `./scripts/casket-cleanup.sh --apply`, `opengrok/scripts/stage-sources.sh [--prune-index]`, `opengrok/scripts/run-opengrok.sh`, deleting `phase-a-rpm/` workdirs or VMs | **Present dry-run output and get user confirmation first** (except when explicitly delegated; `stage-sources.sh --prune-index` always requires separate approval after showing the orphan list; prompt the user if `sudo` requires a password) |
+| **Production swaps & deletions (Gated)** | `sudo ./scripts/casket-swap.sh ... --apply`, `./scripts/casket-cleanup.sh --apply`, `opengrok/scripts/stage-sources.sh [--plan-out FILE]`, `stage-sources.sh --apply-plan FILE`, `opengrok/scripts/run-opengrok.sh`, deleting `phase-a-rpm/` workdirs or VMs | **Present dry-run output and get user confirmation first** (except when explicitly delegated; `stage-sources.sh --apply-plan` always requires separate approval after showing the prune plan; prompt the user if `sudo` requires a password) |
 
 > **Prohibited**: Never hand-edit `state/registry.json` (always use `scripts/registry.py` or `casket-*.sh`).
 
@@ -103,14 +103,15 @@ Because `b-operand` takes 5-8+ hours per minor, a host reboot or `SIGTERM` can i
       ```bash
       ./opengrok/scripts/stage-sources.sh --dry-run
       ```
-   1. First verify all expected mounts are present (`systemctl status casket-mounts.service`, etc.) and, after user approval of the previewed diff, run staging **without** `--prune-index`:
+   1. First verify all expected mounts are present (`systemctl status casket-mounts.service`, etc.) and, after user approval of the previewed diff, run staging and write the prune plan in the same run (it deletes nothing):
       ```bash
-      ./opengrok/scripts/stage-sources.sh
+      ./opengrok/scripts/stage-sources.sh --plan-out /tmp/opengrok-prune.json
       ```
-   2. Present the reported orphan index / xref list to the user, confirm no mount or staging changes occurred since step 1, and obtain **separate approval** before running `--prune-index` with `--expected-orphans`:
+   2. Present the plan (`jq . /tmp/opengrok-prune.json`: the exact `orphans[].path` to delete and the `staged_projects` they were judged against) to the user and obtain **separate approval** before applying it. `--apply-plan` does not re-stage; it recomputes the orphans against the published tree and deletes nothing unless they still match the plan exactly, so a re-stage or mount change in between makes it refuse — re-plan and re-approve in that case:
       ```bash
-      ./opengrok/scripts/stage-sources.sh --prune-index --expected-orphans <p1,p2,...>
+      ./opengrok/scripts/stage-sources.sh --apply-plan /tmp/opengrok-prune.json
       ```
+      Plain `--prune-index` is refused without a plan (`--unpinned` overrides; do not use it under AI operation), and `--expected-orphans` was removed in favour of the plan file. The plan format (kind `opengrok-prune`, `plan_id` hash) is the same as `casket-swap.sh` / `casket-cleanup.sh` plans.
    3. **Picking up the change**: A container created by `run-opengrok.sh` in its default mode binds `/srv` with `ro,rslave`, so newly mounted or swapped `/srv/sources-*` caskets are already visible inside; `systemctl --user restart opengrok.service` runs the startup sync against the new staging. A container created before 2026-12 or with `OPENGROK_MOUNT_MODE=per-mount` does not see new mounts — recreate it with `run-opengrok.sh`. Either way, verify that indexing and browsing can access the newly mounted source:
       ```bash
       ./opengrok/scripts/run-opengrok.sh   # only when a recreate is needed

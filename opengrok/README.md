@@ -54,13 +54,13 @@ podman container casket-ocp-grok   :8080  OpenGrok Web UI  * rootless (regular u
 > **~33G SSD** (the casket itself is 2.6G on HDD). Capped-out patches stay
 > mounted and remain searchable via ripgrep / casket-mcp (only the index is
 > skipped). Orphaned `index`/`xref` from dropped patches are cleaned up with
-> `--prune-index`.
+> a reviewed prune plan (`--plan-out` then `--apply-plan`, see below).
 
 ## Scripts (`scripts/`)
 
 | Script | Role |
 |--------|------|
-| `stage-sources.sh`  | Generate a clean symlink tree from `/srv/sources-*` to `/srv/opengrok-src/` (needs root, sudo automatic). Builds a new generation off to the side and publishes it atomically. `--dry-run` previews the project diff and orphan list without touching anything (no root). `--prune-index` deletes `index`/`xref` for projects no longer in staging |
+| `stage-sources.sh`  | Generate a clean symlink tree from `/srv/sources-*` to `/srv/opengrok-src/` (needs root, sudo automatic). Builds a new generation off to the side and publishes it atomically. `--dry-run` previews the project diff and orphan list without touching anything (no root). `--plan-out FILE` writes the orphaned `index`/`xref` set as a prune plan; `--apply-plan FILE` deletes exactly that set if it still matches |
 | `run-opengrok.sh`   | Refresh staging, mount source + index/etc volumes, and start the container. Disables suggester nightly rebuild after startup |
 | `lib-stage.sh` / `lib-run.sh` | Testable helpers: patch cap and generation swap (`publish_generation`, `prune_generations`); container mount / `INDEXER_OPT` builders |
 | `stage-diff.py`     | Project-level diff between two staging roots (used by `--dry-run`) |
@@ -151,8 +151,30 @@ Preview before a real re-stage (no root, nothing written outside `$TMPDIR`):
 #   + ocp-4.20.30                       new project
 #   - ocp-4.20.29                       project that goes away
 #   ~ layered-4.20  (+3 -1 ~2 entries)  contents differ
-#   orphan projects: ocp-4.20.29        what --prune-index would delete later
+#   orphan projects: ocp-4.20.29        what a prune plan would delete later
 ```
+
+### Pruning orphaned index/xref: plan manifests (2026-12, #23)
+
+Deleting index data is bound to a reviewed plan, the same workflow (and file
+format) as `casket-swap.sh` / `casket-cleanup.sh`:
+
+```bash
+./scripts/stage-sources.sh --plan-out /tmp/prune.json     # stage + write plan, delete nothing
+jq . /tmp/prune.json                                       # review orphans[].path
+./scripts/stage-sources.sh --apply-plan /tmp/prune.json   # delete exactly that set
+```
+
+The plan (kind `opengrok-prune`, keys sorted) records `data_dir`, the exact
+`orphans: [{project, path}]` and the `staged_projects` they were judged
+against; `plan_id` is the first 16 hex of sha256 over the body without
+`created_at`/`plan_id`, so a hand-edited plan is rejected. `--apply-plan` never
+re-stages: it recomputes the body from the currently published tree and
+deletes nothing unless it is identical, so a re-stage or mount change between
+review and apply makes it refuse. `--dry-run --plan-out` also works, but that
+plan only matches once a real run has published the same tree. A bare
+`--prune-index` is refused unless `--unpinned` (delete whatever is orphaned
+after this run); `--expected-orphans` was removed.
 
 ### Source mounts propagate into the running container (2026-12)
 

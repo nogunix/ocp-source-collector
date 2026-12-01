@@ -16,6 +16,12 @@ This project does not use version tags, so entries are grouped by date (newest f
   without touching anything. The indexer now gets
   `--token @/opengrok/etc/webapp_api_token`, created up front by
   `entrypoint-ro.sh`, so its REST notifications no longer draw `401`.
+- **OpenGrok `--prune-index` bound to a plan manifest** (part of #23).
+  `stage-sources.sh --plan-out FILE` writes the exact orphaned index/xref set
+  and the staged projects it was judged against (kind `opengrok-prune`, same
+  format as the casket-swap/cleanup plans); `--apply-plan FILE` recomputes it
+  and deletes nothing unless it is identical. Bare `--prune-index` now needs
+  `--unpinned`; `--expected-orphans` is removed.
 
 ## 2026-07-12
 

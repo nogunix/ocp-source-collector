@@ -48,8 +48,19 @@
 # B/B-operand are minor-scoped and unaffected.
 #
 # Dropping a patch out of the cap leaves its index/xref behind under
-# /srv/opengrok-data. Pass --prune-index to delete those orphans; without it
-# they are only reported.
+# /srv/opengrok-data. Those orphans are only reported unless pruning is asked
+# for, and pruning is bound to a reviewed plan manifest (#23, same format as
+# casket-swap.sh / casket-cleanup.sh; lib-stage.sh documents it):
+#
+#   stage-sources.sh --dry-run --plan-out /tmp/prune.json   # or a real run + --plan-out
+#   stage-sources.sh --apply-plan /tmp/prune.json           # delete exactly that
+#
+# The plan pins the exact index/xref paths AND the staged project set they
+# were judged against. --apply-plan does not re-stage: it recomputes the
+# orphans against the currently published tree and deletes nothing unless the
+# result is identical to the plan, so a re-stage or mount change between
+# review and apply is caught. A plain --prune-index (delete whatever is orphaned
+# after this run's staging) is refused unless --unpinned says so explicitly.
 #
 # The symlink targets are absolute /srv paths, so the OpenGrok container must
 # see this staging tree, the generation dirs AND the underlying /srv/sources-*
@@ -81,19 +92,42 @@ set -euo pipefail
 ORIG_ARGS=("$@")
 PRUNE_INDEX=0
 DRY_RUN=0
-EXPECTED_ORPHANS=""
-EXPECT_ORPHANS_SET=0
+UNPINNED=0
+PLAN_OUT=""
+APPLY_PLAN=""
+USAGE="stage-sources.sh [--dry-run] [--plan-out FILE] | --apply-plan FILE | --prune-index --unpinned"
+usage_die() { echo "stage-sources.sh: $*" >&2; echo "usage: $USAGE" >&2; exit 2; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --prune-index) PRUNE_INDEX=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --unpinned) UNPINNED=1; shift ;;
+    --plan-out|--apply-plan)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || usage_die "$1 requires a file argument"
+      if [ "$1" = --plan-out ]; then PLAN_OUT="$2"; else APPLY_PLAN="$2"; fi
+      shift 2 ;;
     --expected-orphans)
-      [ "$#" -ge 2 ] || { echo "--expected-orphans requires a value" >&2; exit 2; }
-      EXPECTED_ORPHANS="$2"; EXPECT_ORPHANS_SET=1; shift 2 ;;
-    -h|--help) echo "stage-sources.sh [--dry-run] [--prune-index] [--expected-orphans P1[,P2...]]"; exit 0 ;;
-    *) echo "unknown argument: $1" >&2; exit 2 ;;
+      usage_die "--expected-orphans was replaced by plan manifests: run with --plan-out FILE (e.g. --dry-run --plan-out FILE), review it, then --apply-plan FILE" ;;
+    -h|--help) echo "usage: $USAGE"; exit 0 ;;
+    *) usage_die "unknown argument: $1" ;;
   esac
 done
+if [ -n "$APPLY_PLAN" ]; then
+  # --apply-plan only deletes the planned orphans; it never (re)stages.
+  [ "$DRY_RUN" -eq 0 ] && [ -z "$PLAN_OUT" ] && [ "$UNPINNED" -eq 0 ] \
+    || usage_die "--apply-plan cannot be combined with --dry-run, --plan-out or --unpinned"
+  PRUNE_INDEX=1
+fi
+[ -n "$PLAN_OUT" ] && [ "$UNPINNED" -eq 1 ] && usage_die "--plan-out writes a plan and deletes nothing; it cannot be combined with --unpinned"
+if [ "$PRUNE_INDEX" -eq 1 ] && [ -z "$APPLY_PLAN" ] && [ "$DRY_RUN" -eq 0 ] && [ -z "$PLAN_OUT" ] && [ "$UNPINNED" -eq 0 ]; then
+  usage_die "--prune-index needs a reviewed plan: run with --plan-out FILE, then --apply-plan FILE (or pass --unpinned to delete whatever is orphaned after this run)"
+fi
+# What this invocation will actually delete: an applied plan, or an explicit
+# --unpinned prune after a real staging run. A dry-run or --plan-out never does.
+DELETES=0
+if [ -n "$APPLY_PLAN" ] || { [ "$PRUNE_INDEX" -eq 1 ] && [ "$UNPINNED" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; }; then
+  DELETES=1
+fi
 
 STAGE_DIR="${STAGE_DIR:-/srv/opengrok-src}"
 STAGE_GEN_ROOT="${STAGE_GEN_ROOT:-${STAGE_DIR}.gen}"
@@ -107,8 +141,9 @@ esac
 
 # Writing under /srv requires root; re-exec via sudo if needed. A dry-run only
 # reads, and a staging root the caller can already write (tests, a non-/srv
-# STAGE_DIR) needs no escalation -- unless --prune-index is to delete index
-# data, which the rootless container's subuid owns.
+# STAGE_DIR) needs no escalation -- unless index data is to be deleted
+# (--apply-plan / --prune-index --unpinned), which the rootless container's
+# subuid owns.
 writable_target() {
   local d
   for d in "$STAGE_DIR" "$STAGE_GEN_ROOT"; do
@@ -117,17 +152,66 @@ writable_target() {
     fi
   done
 }
+# Index data the caller owns outright (tests); production data belongs to the
+# container's subuid, so this is false there and deletion goes through sudo.
+owned_data() {
+  local d
+  [ -O "$DATA_DIR" ] || return 1
+  for d in "$DATA_DIR/index" "$DATA_DIR/xref"; do
+    [ ! -e "$d" ] || { [ -O "$d" ] && [ -w "$d" ]; } || return 1
+  done
+}
 if [ "$(id -u)" -ne 0 ] && [ "$DRY_RUN" -eq 0 ]; then
-  if [ "$PRUNE_INDEX" -eq 1 ] || ! writable_target; then
+  if { [ "$DELETES" -eq 1 ] && ! owned_data; } || { [ -z "$APPLY_PLAN" ] && ! writable_target; }; then
     exec sudo "$0" "${ORIG_ARGS[@]}"
   fi
 fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="${CONFIG_DIR:-$SCRIPT_DIR/../../config}"
 # shellcheck source=lib-stage.sh
-source "$SCRIPT_DIR/lib-stage.sh"   # cap_patches, is_kept, payload_only, link_git_phase
+source "$SCRIPT_DIR/lib-stage.sh"   # cap_patches, is_kept, payload_only, link_git_phase, plans
 
 log() { printf '[stage-sources] %s\n' "$*" >&2; }
+
+if [ -n "$APPLY_PLAN" ] || [ -n "$PLAN_OUT" ]; then
+  command -v jq >/dev/null 2>&1 || { log "ERROR: jq is required for plan manifests"; exit 1; }
+fi
+
+# prune_listed <newline-separated paths> — delete them, logging sizes.
+prune_listed() {
+  local d
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    log "pruning $d ($(du -sh "$d" 2>/dev/null | cut -f1))"
+    rm -rf -- "$d"
+  done <<EOF
+$1
+EOF
+}
+
+# --- --apply-plan: delete exactly the reviewed orphans, nothing else -------
+if [ -n "$APPLY_PLAN" ]; then
+  PLANNED="$(stage_plan_load "$APPLY_PLAN")" || exit 1
+  planned_dir="$(jq -r .data_dir <<<"$PLANNED")"
+  if [ "$planned_dir" != "$DATA_DIR" ]; then
+    log "ERROR: plan is for data_dir $planned_dir, this run uses $DATA_DIR (set DATA_DIR to match, or re-plan)"
+    exit 1
+  fi
+  CURRENT="$(prune_plan_json "$DATA_DIR" "$STAGE_DIR")"
+  if ! stage_plan_matches "$PLANNED" "$CURRENT"; then
+    log "ERROR: refusing to apply a stale plan (nothing deleted); re-run with --plan-out and re-approve"
+    exit 1
+  fi
+  n="$(jq '.orphans | length' <<<"$PLANNED")"
+  if [ "$n" -eq 0 ]; then
+    log "plan $APPLY_PLAN has no orphans; nothing to do"
+    exit 0
+  fi
+  log "plan $APPLY_PLAN matches current state (plan_id $(jq -r .plan_id <<<"$PLANNED")); pruning $n orphan dir(s)"
+  prune_listed "$(jq -r '.orphans[].path' <<<"$PLANNED")"
+  log "orphaned index/xref pruned"
+  exit 0
+fi
 
 # Load the OpenGrok minor whitelist. Fall back to all minors if the
 # opengrok-specific file doesn't exist.
@@ -509,74 +593,38 @@ fi
 # its index and xref behind under $DATA_DIR (~33G for an ocp-<patch>). The
 # webapp forgets the project once it is gone from the source root, so these
 # are dead weight, but deleting index data is not this script's job by
-# default -- report them and let --prune-index do it explicitly.
-orphans=""
-for sub in index xref; do
-  [ -d "$DATA_DIR/$sub" ] || continue
-  for d in "$DATA_DIR/$sub"/*/; do
-    [ -d "$d" ] || continue
-    p="$(basename "$d")"
-    [ -e "$TREE_REF/$p" ] && continue
-    orphans="$orphans$DATA_DIR/$sub/$p
-"
-  done
-done
+# default -- report them, write a reviewable plan with --plan-out, and delete
+# only via --apply-plan (or an explicit --prune-index --unpinned).
+orphans="$(orphan_paths "$DATA_DIR" "$TREE_REF")"
 
 if [ -z "$orphans" ]; then
-  if [ "$EXPECT_ORPHANS_SET" -eq 1 ]; then
-    expect_norm=$(printf '%s\n' "$EXPECTED_ORPHANS" | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd, -)
-    if [ -n "$expect_norm" ]; then
-      echo "ERROR: orphan projects changed (expected [$expect_norm], got [])" >&2
-      exit 1
-    fi
-  fi
   log "no orphaned index/xref under $DATA_DIR"
-elif [ "$PRUNE_INDEX" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
-  while IFS= read -r d; do
-    [ -n "$d" ] || continue
-    case "$(basename "$d")" in
-      *,*) echo "ERROR: orphan basename contains comma: $(basename "$d")" >&2; exit 1 ;;
-    esac
-  done <<EOF
-$orphans
-EOF
-  actual_norm=$(printf '%s' "$orphans" | while IFS= read -r d; do [ -n "$d" ] && basename "$d"; done | sort -u | paste -sd, -)
-  if [ "$EXPECT_ORPHANS_SET" -eq 1 ]; then
-    expect_norm=$(printf '%s\n' "$EXPECTED_ORPHANS" | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd, -)
-    if [ "$actual_norm" != "$expect_norm" ]; then
-      echo "ERROR: orphan projects changed (expected [$expect_norm], got [$actual_norm]); aborting prune" >&2
-      exit 1
-    fi
-  fi
-  printf '%s' "$orphans" | while IFS= read -r d; do
-    [ -n "$d" ] || continue
-    log "pruning $d ($(du -sh "$d" 2>/dev/null | cut -f1))"
-    rm -rf -- "$d"
-  done
+elif [ "$DELETES" -eq 1 ]; then
+  log "pruning orphaned index/xref WITHOUT a reviewed plan (--unpinned)"
+  prune_listed "$orphans"
   log "orphaned index/xref pruned"
 else
-  has_comma=0
-  while IFS= read -r d; do
-    [ -n "$d" ] || continue
-    case "$(basename "$d")" in
-      *,*) has_comma=1 ;;
-    esac
-  done <<EOF
-$orphans
-EOF
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "DRY RUN: orphaned index/xref once this tree is published (--prune-index would delete; nothing deleted now):"
+    log "DRY RUN: orphaned index/xref once this tree is published (nothing deleted):"
   else
-    log "orphaned index/xref (no longer staged) — re-run with --prune-index to delete:"
+    log "orphaned index/xref (no longer staged; nothing deleted):"
   fi
-  if [ "$has_comma" -eq 0 ]; then
-    actual_norm=$(printf '%s' "$orphans" | while IFS= read -r d; do [ -n "$d" ] && basename "$d"; done | sort -u | paste -sd, -)
-    log "orphan projects: $actual_norm"
-  fi
-  printf '%s' "$orphans" | while IFS= read -r d; do
-    [ -n "$d" ] || continue
+  log "orphan projects: $(printf '%s\n' "$orphans" | while IFS= read -r d; do basename "$d"; done | sort -u | paste -sd, -)"
+  printf '%s\n' "$orphans" | while IFS= read -r d; do
     log "  $d ($(du -sh "$d" 2>/dev/null | cut -f1))"
   done
+fi
+
+if [ -n "$PLAN_OUT" ]; then
+  PLAN="$(prune_plan_json "$DATA_DIR" "$TREE_REF")"
+  plan_id="$(stage_plan_write "$PLAN_OUT" "$PLAN")" || { log "ERROR: failed to write plan $PLAN_OUT"; exit 1; }
+  log "prune plan written to $PLAN_OUT (plan_id $plan_id, $(jq '.orphans | length' <<<"$PLAN") orphan dir(s); nothing deleted)"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "  judged against the would-be tree: --apply-plan only matches once a real run has published it"
+  fi
+  log "  review it, then: $0 --apply-plan $PLAN_OUT"
+elif [ -n "$orphans" ] && [ "$DELETES" -eq 0 ]; then
+  log "to delete them: re-run with --plan-out FILE, review it, then --apply-plan FILE"
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then

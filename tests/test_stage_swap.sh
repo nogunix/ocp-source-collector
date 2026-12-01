@@ -130,6 +130,64 @@ check "a crashed build is not visible in the published tree" \
 sleep 1; run_stage
 check "the next run removes the crashed build" '[ ! -e "$SRV/opengrok-src.gen/.building-crashed" ]'
 
+echo "# --prune-index bound to a plan manifest (#23)"
+D="$SRV/opengrok-data"
+mkdir -p "$D/xref/ocp-4.19.9" "$D/xref/ocp-4.20.3"   # 4.20.3 is staged: never an orphan
+run_stage --prune-index; rc=$?
+check "bare --prune-index is refused (exit 2) and deletes nothing" \
+      '[ "$rc" -eq 2 ] && [ -d "$D/index/ocp-4.19.9" ] && grep -q -- "--plan-out" "$T/stage.log"'
+run_stage --expected-orphans ocp-4.19.9; rc=$?
+check "--expected-orphans is gone, pointing at the plan workflow" \
+      '[ "$rc" -eq 2 ] && grep -q "replaced by plan manifests" "$T/stage.log"'
+run_stage --apply-plan "$T/x.json" --dry-run; rc=$?
+check "--apply-plan does not combine with --dry-run" '[ "$rc" -eq 2 ]'
+run_stage --plan-out "$T/x.json" --prune-index --unpinned; rc=$?
+check "--plan-out does not combine with --unpinned" '[ "$rc" -eq 2 ] && [ -d "$D/index/ocp-4.19.9" ]'
+
+PLAN="$T/prune.json"
+run_stage --dry-run --plan-out "$PLAN"; rc=$?
+check "--dry-run --plan-out writes a plan and deletes nothing" \
+      '[ "$rc" -eq 0 ] && [ -s "$PLAN" ] && [ -d "$D/index/ocp-4.19.9" ] && [ -d "$D/xref/ocp-4.19.9" ]'
+check "plan kind/version" '[ "$(jq -c "[.kind, .version]" "$PLAN")" = "[\"opengrok-prune\",1]" ]'
+check "plan lists exactly the orphan paths" \
+      '[ "$(jq -c "[.orphans[] | [.project, .path]]" "$PLAN")" = "[[\"ocp-4.19.9\",\"$D/index/ocp-4.19.9\"],[\"ocp-4.19.9\",\"$D/xref/ocp-4.19.9\"]]" ]'
+check "plan pins the staged project set and data_dir" \
+      '[ "$(jq -c .staged_projects "$PLAN")" = "[\"ocp-4.20.3\"]" ] && [ "$(jq -r .data_dir "$PLAN")" = "$D" ]'
+want_id="$(jq -S -c "del(.created_at, .plan_id)" "$PLAN" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)"
+check "plan_id = sha256(body without created_at/plan_id)[:16]" '[ "$(jq -r .plan_id "$PLAN")" = "$want_id" ]'
+check "keys are sorted (jq -S)" '[ "$(jq -S . "$PLAN")" = "$(cat "$PLAN")" ]'
+
+jq '.orphans[0].path = "/etc"' "$PLAN" > "$T/tampered.json"
+run_stage --apply-plan "$T/tampered.json"; rc=$?
+check "hand-edited plan is refused" \
+      '[ "$rc" -ne 0 ] && grep -q "modified after it was written" "$T/stage.log" && [ -d "$D/index/ocp-4.19.9" ]'
+jq '.kind = "casket-cleanup"' "$PLAN" > "$T/kind.json"
+run_stage --apply-plan "$T/kind.json"; rc=$?
+check "plan of another kind is refused" '[ "$rc" -ne 0 ] && grep -q "expected .opengrok-prune." "$T/stage.log"'
+
+mkdir -p "$D/index/ocp-4.18.1"   # a new orphan appears after the review
+run_stage --apply-plan "$PLAN"; rc=$?
+check "changed orphan set -> stale plan refused, nothing deleted" \
+      '[ "$rc" -ne 0 ] && grep -q "stale plan" "$T/stage.log" && [ -d "$D/index/ocp-4.19.9" ] && [ -d "$D/index/ocp-4.18.1" ]'
+rmdir "$D/index/ocp-4.18.1"
+mkdir -p "$SRV/sources-ocp4.20.4/git/etcd-dddddddddddd"; sleep 1; run_stage
+run_stage --apply-plan "$PLAN"; rc=$?
+check "re-staged project set -> stale plan refused" '[ "$rc" -ne 0 ] && [ -d "$D/index/ocp-4.19.9" ]'
+
+run_stage --plan-out "$PLAN"; rc=$?
+check "real run + --plan-out writes a plan, deletes nothing" '[ "$rc" -eq 0 ] && [ -d "$D/index/ocp-4.19.9" ]'
+check "orphan judged against the new published tree" 'jq -e "any(.orphans[]; .project == \"ocp-4.20.3\")" "$PLAN" >/dev/null'
+run_stage --apply-plan "$PLAN"; rc=$?
+check "matching plan applies" '[ "$rc" -eq 0 ]'
+check "exactly the planned paths are deleted" \
+      '[ ! -e "$D/index/ocp-4.19.9" ] && [ ! -e "$D/xref/ocp-4.19.9" ] && [ ! -e "$D/xref/ocp-4.20.3" ]'
+check "staged project data and the staging tree are untouched" \
+      '[ -L "$SRV/opengrok-src/ocp-4.20.4" ] && [ -d "$D/index" ]'
+
+mkdir -p "$D/index/ocp-4.17.1"
+run_stage --prune-index --unpinned; rc=$?
+check "--prune-index --unpinned still prunes (explicit opt-out)" '[ "$rc" -eq 0 ] && [ ! -e "$D/index/ocp-4.17.1" ]'
+
 if (( fail )); then
     printf '\n%d test(s) FAILED\n' "$fail"; exit 1
 fi
