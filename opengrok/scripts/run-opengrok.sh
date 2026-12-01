@@ -8,10 +8,15 @@
 #      (only minors listed in config/opengrok-minors.txt are staged)
 #   2. starts the official opengrok/docker container with:
 #      - the staging tree bind-mounted read-only at /opengrok/src
-#      - only the /srv/sources-* mounts referenced by the staging tree
-#        bind-mounted at their real paths (so the staging symlinks resolve
-#        inside the container)
+#      - the parent of the casket mounts (OPENGROK_SOURCES_PARENT, default
+#        /srv) bound ONCE at its real path with ro,rslave propagation, so the
+#        staging symlinks resolve inside the container AND a casket mounted or
+#        swapped on the host later shows up without recreating the container
+#        (lib-run.sh: build_mount_args; OPENGROK_MOUNT_MODE=per-mount restores
+#        the old one-bind-per-referenced-casket snapshot)
 #      - --canonicalRoot /srv/ so OpenGrok follows those symlinks
+#      - --token @/opengrok/etc/webapp_api_token so the indexer's completion
+#        notifications authenticate to the webapp REST API (no 401s)
 #      - -i <pattern> for every entry in config/opengrok-ignore.txt (subtrees
 #        the indexer must not enter — chiefly symlink cycles, which make its
 #        post-index cleanup spin forever; see find-symlink-cycles.py)
@@ -41,6 +46,17 @@
 #   PORT               host port for :8080      (default 8080)
 #   STAGE_DIR          staging symlink tree     (default /srv/opengrok-src)
 #   SRV_ROOT           casket mount root        (default /srv)
+#   OPENGROK_SOURCES_PARENT  dir bound ro,rslave into the container at the same
+#                      path; must contain SRV_ROOT's casket mounts (default
+#                      $SRV_ROOT). Needs a shared host mount (findmnt -o
+#                      TARGET,PROPAGATION -T /srv).
+#   OPENGROK_MOUNT_MODE  parent (default) | per-mount (legacy: bind each
+#                      referenced /srv/sources-* separately; host-side mount
+#                      changes then need a container recreate)
+#   STAGE_GEN_ROOT     staging generations      (default $STAGE_DIR.gen)
+#   OPENGROK_INDEXER_TOKEN_FILE  container path of the webapp API token passed
+#                      to the indexer as --token @file (default
+#                      /opengrok/etc/webapp_api_token; empty = don't pass)
 #   DATA_VOLUME        index location: bind dir or named volume
 #                      (default /srv/opengrok-data — SSD for performance)
 #   INDEXER_JAVA_OPTS  indexer JVM opts         (default -Xmx8g). One JVM per
@@ -69,6 +85,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="${CONFIG_DIR:-$HERE/../../config}"
+# shellcheck source=lib-run.sh
+source "$HERE/lib-run.sh"   # build_mount_args, build_indexer_opt
 
 CONTAINER="${CONTAINER:-casket-ocp-grok}"
 # Pin the exact image the prebuilt index was built against. A different image
@@ -85,6 +103,10 @@ fi
 PORT="${PORT:-8080}"
 STAGE_DIR="${STAGE_DIR:-/srv/opengrok-src}"
 SRV_ROOT="${SRV_ROOT:-/srv}"
+STAGE_GEN_ROOT="${STAGE_GEN_ROOT:-${STAGE_DIR}.gen}"
+OPENGROK_SOURCES_PARENT="${OPENGROK_SOURCES_PARENT:-$SRV_ROOT}"
+OPENGROK_MOUNT_MODE="${OPENGROK_MOUNT_MODE:-parent}"
+OPENGROK_INDEXER_TOKEN_FILE="${OPENGROK_INDEXER_TOKEN_FILE-/opengrok/etc/webapp_api_token}"
 # Index MUST live on SSD. HDD (tried at /mnt/hdd/opengrok-data) is not viable:
 # xref stores one tiny .gz per source file, so the index is millions of inodes
 # with random-access IO — inode-bound, not size-bound. On HDD both indexing and
@@ -130,22 +152,11 @@ else
 fi
 [ -d "$STAGE_DIR" ] || { echo "staging dir $STAGE_DIR missing" >&2; exit 1; }
 
-# 2. Collect bind mounts — only the /srv/sources-* dirs that the staging tree
-#    actually links into (readlink every symlink, extract the mount path).
-#    This avoids mounting 48 caskets when only ~15 are indexed.
-mounts=( -v "$STAGE_DIR:/opengrok/src:ro" )
-declare -A seen_mounts
-while IFS= read -r link; do
-  target="$(readlink "$link" 2>/dev/null)" || continue
-  # Extract the /srv/sources-<something> mount path (first 3 path components).
-  # e.g. /srv/sources-ocp4.20.27/git/etcd-... -> /srv/sources-ocp4.20.27
-  mount_path="$(printf '%s' "$target" | sed -E 's|^(/srv/sources-[^/]+).*|\1|')"
-  [ -d "$mount_path" ] || continue
-  [ "${seen_mounts[$mount_path]+_}" ] && continue
-  seen_mounts["$mount_path"]=1
-  mounts+=( -v "$mount_path:$mount_path:ro" )
-done < <(find "$STAGE_DIR" -maxdepth 3 -type l 2>/dev/null)
-log "${#seen_mounts[@]} source mounts needed"
+# 2. Bind mounts: staging tree at /opengrok/src plus whatever makes its
+#    symlinks resolve at their real paths (lib-run.sh: build_mount_args).
+build_mount_args "$OPENGROK_MOUNT_MODE" "$STAGE_DIR" "$STAGE_GEN_ROOT" \
+  "$OPENGROK_SOURCES_PARENT" "$SRV_ROOT" || exit 1
+INDEXER_OPT="$(build_indexer_opt "$SRV_ROOT" "$STAGE_GEN_ROOT" "$OPENGROK_INDEXER_TOKEN_FILE" "$IGNORE_OPT")"
 
 # ~/.config/systemd/user/opengrok.service keeps the container running across
 # reboots with `podman start -a <name>` + Restart=always. It deliberately does
@@ -200,9 +211,10 @@ podman create --name "$CONTAINER" \
   -e INDEXER_JAVA_OPTS="$INDEXER_JAVA_OPTS" \
   -e CATALINA_OPTS="${CATALINA_OPTS:--Xmx24g}" \
   -e WORKERS="$WORKERS" \
-  -e INDEXER_OPT="--disableRepository Perforce --disableRepository git --disableRepository CVS --canonicalRoot $SRV_ROOT/$IGNORE_OPT" \
+  -e INDEXER_OPT="$INDEXER_OPT" \
+  -e OPENGROK_INDEXER_TOKEN_FILE="$OPENGROK_INDEXER_TOKEN_FILE" \
   -v "$HERE/entrypoint-ro.sh:/scripts/entrypoint-ro.sh:ro" \
-  "${mounts[@]}" \
+  "${MOUNT_ARGS[@]}" \
   -v "$DATA_VOLUME:/opengrok/data" \
   -v "$ETC_VOLUME:/opengrok/etc" \
   --entrypoint /scripts/entrypoint-ro.sh \

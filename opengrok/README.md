@@ -12,14 +12,15 @@ podman as-is (no custom build required).
 /srv/sources-*              casket squashfs mounts (read-only)  <- input
         |  stage-sources.sh generates a symlink tree
         v
-/srv/opengrok-src/          clean symlink tree
+/srv/opengrok-src/          clean symlink tree (real dir; each project is a symlink
+                            into the current generation under /srv/opengrok-src.gen/)
   ├── ocp-<ver>/<comp>       -> /srv/sources-ocp<ver>/git/<comp>-<sha>              (A x9: 4.14-4.22)
   ├── operators-<minor>/..   -> /srv/sources-ocp<minor>-operators/git/..            (B x8+)
   ├── certified-<minor>/..   -> /srv/sources-ocp<minor>-certified-operators/git/..  (certified x9)
   ├── community-<minor>/..   -> /srv/sources-ocp<minor>-community-operators/git/..  (community x9)
   ├── layered-<minor>/<prod> -> /srv/sources-layered-ocp<minor>/<prod>/git/..       (B-operand x8)
   └── srpms-<ver>/<pkg>      -> /srv/sources-ocp-srpms/srpms/<NEVR>                 (A-rpm, one project per OCP version)
-        |  run-opengrok.sh mounts staging + original sources and starts the container
+        |  run-opengrok.sh binds staging at /opengrok/src + /srv once (ro,rslave) and starts the container
         v
 podman container casket-ocp-grok   :8080  OpenGrok Web UI  * rootless (regular user that owns the repo) -- do NOT run with sudo
   index persisted to /srv/opengrok-data (SSD, bind mount, ~150-250G). HDD is impractical
@@ -59,8 +60,10 @@ podman container casket-ocp-grok   :8080  OpenGrok Web UI  * rootless (regular u
 
 | Script | Role |
 |--------|------|
-| `stage-sources.sh`  | Generate a clean symlink tree from `/srv/sources-*` to `/srv/opengrok-src/` (needs root, sudo automatic). `--prune-index` deletes `index`/`xref` for projects no longer in staging |
+| `stage-sources.sh`  | Generate a clean symlink tree from `/srv/sources-*` to `/srv/opengrok-src/` (needs root, sudo automatic). Builds a new generation off to the side and publishes it atomically. `--dry-run` previews the project diff and orphan list without touching anything (no root). `--prune-index` deletes `index`/`xref` for projects no longer in staging |
 | `run-opengrok.sh`   | Refresh staging, mount source + index/etc volumes, and start the container. Disables suggester nightly rebuild after startup |
+| `lib-stage.sh` / `lib-run.sh` | Testable helpers: patch cap and generation swap (`publish_generation`, `prune_generations`); container mount / `INDEXER_OPT` builders |
+| `stage-diff.py`     | Project-level diff between two staging roots (used by `--dry-run`) |
 | `stop-opengrok.sh`  | Stop and remove the container (index volume kept by default; `--wipe-index` to delete) |
 | `entrypoint-ro.sh`  | Custom entrypoint for read-only squashfs (bypasses the official image's `chown -R`) |
 | `package-airgap.sh` | Create an airgap distribution (image + index + scripts) |
@@ -122,6 +125,52 @@ Recommended update command: `SKIP_STAGE=1 INDEXER_JAVA_OPTS=-Xmx8g WORKERS=3 CAT
 > hundreds of thousands of results and exhaust the webapp heap. Always test with specific symbol
 > names or unique terms (normal MCP searches are unaffected).
 
+### Staging generations and `--dry-run` (2026-12)
+
+`stage-sources.sh` no longer clears and refills `/srv/opengrok-src` in place,
+which exposed a half-built tree to a running container for the whole rebuild
+(and an interrupted run left it that way). Each run builds a complete tree in
+`/srv/opengrok-src.gen/.building-<stamp>/`, renames it to `<stamp>/`, then
+re-points one symlink per project (`/srv/opengrok-src/<proj> ->
+/srv/opengrok-src.gen/<stamp>/<proj>`) with `rename(2)`. `/srv/opengrok-src`
+itself stays a real directory with the same inode, so the container's
+`/opengrok/src` bind never goes stale (the 2026-07-30 trap). One previous
+generation is kept (`STAGE_KEEP_PREVIOUS`, default 1); older ones are deleted.
+The first run on an old-layout host moves the real project dirs to
+`/srv/opengrok-src.gen/legacy-<stamp>/`, and a later run prunes that.
+
+The root itself is deliberately not the swapped symlink: OpenGrok canonicalises
+its source root at startup and podman resolves a symlinked bind source once,
+so a root symlink would pin the generation that was current when the container
+started.
+
+Preview before a real re-stage (no root, nothing written outside `$TMPDIR`):
+
+```bash
+./scripts/stage-sources.sh --dry-run
+#   + ocp-4.20.30                       new project
+#   - ocp-4.20.29                       project that goes away
+#   ~ layered-4.20  (+3 -1 ~2 entries)  contents differ
+#   orphan projects: ocp-4.20.29        what --prune-index would delete later
+```
+
+### Source mounts propagate into the running container (2026-12)
+
+`run-opengrok.sh` binds the casket parent (`OPENGROK_SOURCES_PARENT`, default
+`/srv`) into the container once, at the same path, `ro,rslave`. The old
+one-bind-per-casket layout was `rprivate`: a casket swapped or mounted on the
+host after container creation stayed invisible inside (old content indexed,
+loop device busy) until a full recreate + resync. With the slave bind, a
+`casket-swap.sh` or a new patch mount shows up inside the container right away;
+`stage-sources.sh` plus `systemctl --user restart opengrok.service` (the
+startup sync, incremental) picks it up -- no `run-opengrok.sh` recreate, which
+also re-creates the container's network and port forward.
+
+Needs `/srv` to be on a **shared** mount on the host (the systemd default):
+`findmnt -o TARGET,PROPAGATION -T /srv` should say `shared`. If it does not and
+podman refuses the bind, `OPENGROK_MOUNT_MODE=per-mount` restores the old
+per-casket binds (and their recreate-after-mount-change caveat).
+
 ### Required startup options (set automatically by run-opengrok.sh)
 
 Non-obvious workarounds needed to feed read-only squashfs to OpenGrok:
@@ -133,6 +182,12 @@ Non-obvious workarounds needed to feed read-only squashfs to OpenGrok:
   - `git`: stops false detection of embedded git-like metadata (ko's `kodata/HEAD`, libssh's `.git` in SRPMs)
     which causes history cache failures and empties the project (we don't need history)
   - `--canonicalRoot /srv/`: lets OpenGrok follow staging symlinks (which point to /srv)
+  - `--token @/opengrok/etc/webapp_api_token`: the indexer authenticates its
+    completion notifications to the webapp REST API. Without it, a webapp that
+    requires bearer tokens answers them `401 Unauthorized` and project status is
+    not updated. `entrypoint-ro.sh` creates the token file (same format
+    `start.py` uses and then reuses) before `start.py`'s first indexer run on a
+    fresh `/opengrok/etc`. `OPENGROK_INDEXER_TOKEN_FILE=` (empty) turns it off.
 
 ### Startup race workaround -- silent 0-hit search bug (found 2026-07-12)
 

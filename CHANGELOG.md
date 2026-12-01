@@ -2,6 +2,21 @@
 
 This project does not use version tags, so entries are grouped by date (newest first).
 
+## 2026-12-01
+
+- **OpenGrok: propagated source mount, atomic staging, `--dry-run`, indexer
+  API token** (#21). `run-opengrok.sh` binds the casket parent (`/srv`) once
+  with `ro,rslave` instead of one `rprivate` bind per casket, so host-side
+  mounts and swaps reach the running container without a recreate
+  (`OPENGROK_MOUNT_MODE=per-mount` keeps the old layout). `stage-sources.sh`
+  builds each run as a new generation under `/srv/opengrok-src.gen/` and
+  publishes it by atomically re-pointing per-project symlinks, so the
+  container never sees a half-built tree and the root keeps its inode;
+  `--dry-run` prints the project diff (`stage-diff.py`) and orphan list
+  without touching anything. The indexer now gets
+  `--token @/opengrok/etc/webapp_api_token`, created up front by
+  `entrypoint-ro.sh`, so its REST notifications no longer draw `401`.
+
 ## 2026-07-12
 
 - **A-rpm fresh complete = all phases now fresh**: Re-extracted rpmdb for 9 patches in

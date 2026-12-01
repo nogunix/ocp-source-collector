@@ -125,3 +125,98 @@ link_git_phase() {
     log "  $(basename "$proj"): $n components"
     return 0
 }
+
+# --- generation swap -------------------------------------------------------
+#
+# stage-sources.sh builds every run into a fresh generation dir under
+# $STAGE_GEN_ROOT and then publishes it. $STAGE_DIR itself stays a REAL
+# directory with a stable inode -- it is bind-mounted into the container at
+# /opengrok/src, and a bind resolves to an inode (the 2026-07-30 outage, see
+# docs/operational-pitfalls.md). What changes is its entries: each project is
+# a symlink $STAGE_DIR/<proj> -> $STAGE_GEN_ROOT/<gen>/<proj>, swapped with
+# rename(2). A reader therefore sees every project either entirely in the old
+# generation or entirely in the new one, never a half-built tree -- an
+# interrupted run leaves the previous generation published and untouched.
+#
+# Why not make $STAGE_DIR itself the symlink and swap that: OpenGrok
+# canonicalises its source root at startup (and podman resolves a symlinked
+# bind source once, at create time), so a root symlink would pin whatever
+# generation was current when the container started and dangle once that
+# generation is deleted. Symlinks directly under the source root are the one
+# kind OpenGrok follows by default, so per-project links need no extra flags.
+
+# atomic_symlink <target> <linkpath>
+# Create or replace <linkpath> as a symlink to <target> in one rename(2).
+# `ln -sfn` is unlink+symlink (a window with no entry), and `mv` onto an
+# existing symlink-to-dir moves INTO the dir unless GNU -T / BSD -h, which
+# differ; python's os.replace is rename(2) on both.
+atomic_symlink() {
+    local target="$1" link="$2" tmp
+    tmp="$(dirname -- "$link")/.$(basename -- "$link").new.$$"
+    rm -f -- "$tmp"
+    ln -s -- "$target" "$tmp" || return 1
+    if ! python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$tmp" "$link"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+}
+
+# publish_generation <gen-dir> <stage-dir> <legacy-dir>
+#
+# Point every entry of <stage-dir> at <gen-dir>: add/replace one symlink per
+# top-level entry of <gen-dir>, then drop entries the new generation no longer
+# has. A real (non-symlink) entry in <stage-dir> -- the pre-generation layout,
+# i.e. the first run after this change -- is moved into <legacy-dir> first,
+# since rename(2) cannot replace a non-empty directory with a symlink. That
+# move is the only moment a project is briefly absent, and it happens once.
+publish_generation() {
+    local gen="$1" stage="$2" legacy="$3" e name cur
+    mkdir -p -- "$stage" || return 1
+    for e in "$gen"/*; do
+        [ -e "$e" ] || [ -L "$e" ] || continue
+        name="$(basename -- "$e")"
+        cur="$stage/$name"
+        if [ -e "$cur" ] && [ ! -L "$cur" ]; then
+            { mkdir -p -- "$legacy" && mv -- "$cur" "$legacy/$name"; } || return 1
+        fi
+        atomic_symlink "$gen/$name" "$cur" || return 1
+    done
+    while IFS= read -r cur; do
+        name="$(basename -- "$cur")"
+        if [ -e "$gen/$name" ] || [ -L "$gen/$name" ]; then continue; fi
+        if [ -L "$cur" ]; then
+            rm -f -- "$cur" || return 1
+        else
+            { mkdir -p -- "$legacy" && mv -- "$cur" "$legacy/$name"; } || return 1
+        fi
+    done < <(find "$stage" -mindepth 1 -maxdepth 1)
+}
+
+# prune_generations <gen-root> <current-gen-dir> <keep-previous>
+#
+# Delete every generation under <gen-root> except <current-gen-dir> and the
+# <keep-previous> newest others. Keeping one previous generation by default
+# means an indexer walk that started before the swap finishes against a tree
+# that still exists, and leaves a manual rollback
+# (publish_generation <previous-gen> <stage-dir> <legacy-dir>).
+#
+# Generations are named by their UTC build stamp (YYYYmmddTHHMMSSZ-<pid>), so
+# name order is age order. legacy-<stamp> dirs (the displaced pre-generation
+# layout) rank below every real generation: they are never a tree the
+# container was pointed at through a link, so they must not use up the
+# keep-previous slot that protects the generation just swapped out.
+prune_generations() {
+    local root="$1" current keep="${3:-1}" d n=0
+    current="$(basename -- "$2")"
+    while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        [ "$(basename -- "$d")" = "$current" ] && continue
+        n=$((n + 1))
+        [ "$n" -le "$keep" ] && continue
+        log "removing old staging generation $d"
+        rm -rf -- "$d"
+    done < <(
+        find "$root" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' | sort -r
+        find "$root" -mindepth 1 -maxdepth 1 -type d -name 'legacy-*' | sort -r
+    )
+}

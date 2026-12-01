@@ -52,38 +52,76 @@
 # they are only reported.
 #
 # The symlink targets are absolute /srv paths, so the OpenGrok container must
-# bind-mount both this staging tree AND the underlying /srv/sources-* mounts at
-# their real paths, and be told `--canonicalRoot /srv/` so it follows the links.
-# run-opengrok.sh does that automatically.
+# see this staging tree, the generation dirs AND the underlying /srv/sources-*
+# mounts at their real paths, and be told `--canonicalRoot /srv/` so it follows
+# the links. run-opengrok.sh does that automatically (one ro,rslave bind of the
+# parent /srv by default).
+#
+# Generations, not in-place rebuilds (2026-12): each run builds a complete new
+# tree under $STAGE_GEN_ROOT (default $STAGE_DIR.gen), then publishes it by
+# atomically re-pointing per-project symlinks $STAGE_DIR/<proj> -> <gen>/<proj>
+# (lib-stage.sh: publish_generation). $STAGE_DIR stays a real directory with a
+# stable inode. The running container never sees a partial tree, and a run that
+# dies mid-build leaves the previous generation published. The newest
+# $STAGE_KEEP_PREVIOUS older generations (default 1) are kept, the rest deleted.
+# The first run on a host still carrying the old in-place layout moves those
+# real project dirs into $STAGE_GEN_ROOT/legacy-<stamp>/ (pruned like any
+# other generation on a later run).
+#
+# --dry-run builds the would-be tree in a throwaway temp dir, prints the
+# project diff against the published tree (stage-diff.py: + added, - removed,
+# ~ changed) and the orphan report, and changes nothing on the host. It needs
+# no root.
 #
 # Idempotent: rebuilds the whole tree from scratch each run. Needs root to
-# write under /srv (re-execs itself via sudo).
+# write under /srv (re-execs itself via sudo unless the targets are writable).
 #
 set -euo pipefail
 
 ORIG_ARGS=("$@")
 PRUNE_INDEX=0
+DRY_RUN=0
 EXPECTED_ORPHANS=""
 EXPECT_ORPHANS_SET=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --prune-index) PRUNE_INDEX=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
     --expected-orphans)
       [ "$#" -ge 2 ] || { echo "--expected-orphans requires a value" >&2; exit 2; }
       EXPECTED_ORPHANS="$2"; EXPECT_ORPHANS_SET=1; shift 2 ;;
-    -h|--help) echo "stage-sources.sh [--prune-index] [--expected-orphans P1[,P2...]]"; exit 0 ;;
+    -h|--help) echo "stage-sources.sh [--dry-run] [--prune-index] [--expected-orphans P1[,P2...]]"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-# Writing under /srv requires root; re-exec via sudo if needed.
-if [ "$(id -u)" -ne 0 ]; then
-  exec sudo "$0" "${ORIG_ARGS[@]}"
-fi
-
 STAGE_DIR="${STAGE_DIR:-/srv/opengrok-src}"
+STAGE_GEN_ROOT="${STAGE_GEN_ROOT:-${STAGE_DIR}.gen}"
+STAGE_KEEP_PREVIOUS="${STAGE_KEEP_PREVIOUS:-1}"
 SRV_ROOT="${SRV_ROOT:-/srv}"
 DATA_DIR="${DATA_DIR:-/srv/opengrok-data}"
+
+case "$STAGE_KEEP_PREVIOUS" in
+  ''|*[!0-9]*) echo "STAGE_KEEP_PREVIOUS must be a non-negative integer, got '$STAGE_KEEP_PREVIOUS'" >&2; exit 2 ;;
+esac
+
+# Writing under /srv requires root; re-exec via sudo if needed. A dry-run only
+# reads, and a staging root the caller can already write (tests, a non-/srv
+# STAGE_DIR) needs no escalation -- unless --prune-index is to delete index
+# data, which the rootless container's subuid owns.
+writable_target() {
+  local d
+  for d in "$STAGE_DIR" "$STAGE_GEN_ROOT"; do
+    if [ -e "$d" ]; then [ -w "$d" ] || return 1
+    else [ -w "$(dirname "$d")" ] || return 1
+    fi
+  done
+}
+if [ "$(id -u)" -ne 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+  if [ "$PRUNE_INDEX" -eq 1 ] || ! writable_target; then
+    exec sudo "$0" "${ORIG_ARGS[@]}"
+  fi
+fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="${CONFIG_DIR:-$SCRIPT_DIR/../../config}"
 # shellcheck source=lib-stage.sh
@@ -146,13 +184,35 @@ is_allowed() {
 # (1.6G of shared infra source x ~13 index+xref multiplier, measured 4.18).
 EMPTY=""
 PHASE_A_MAP="$(mktemp)"        # minor TAB repo TAB ocp-<ver>/<dir>
-trap 'rm -f "$PHASE_A_MAP"' EXIT
+
+# Where this run builds. A real run builds next to the published tree (same
+# filesystem, so the final rename of the build dir is atomic and the published
+# links can point at their final path); a dry-run builds in a temp dir and
+# deletes it. BUILD_DIR is removed on any failure before it is published.
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+if [ "$DRY_RUN" -eq 1 ]; then
+  BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/stage-sources-dryrun.XXXXXX")"
+  GEN_DIR=""
+else
+  mkdir -p "$STAGE_GEN_ROOT"
+  GEN_DIR="$STAGE_GEN_ROOT/$STAMP"
+  BUILD_DIR="$STAGE_GEN_ROOT/.building-$STAMP"
+  # Leftovers from a run that died before publishing.
+  find "$STAGE_GEN_ROOT" -mindepth 1 -maxdepth 1 -name '.building-*' -exec rm -rf -- {} +
+  mkdir -p "$BUILD_DIR"
+fi
+PUBLISHED=0
+cleanup() {
+  rm -f "$PHASE_A_MAP"
+  if [ "$PUBLISHED" -eq 0 ] && [ -n "${BUILD_DIR:-}" ]; then rm -rf -- "$BUILD_DIR"; fi
+}
+trap cleanup EXIT
 
 # stage_or_note_empty <gitdir> <projdir> [minor]
 stage_or_note_empty() {
   local gitdir="$1" proj="$2" minor="${3:-}"
   if ! link_git_phase "$gitdir" "$proj"; then
-    EMPTY="$EMPTY${proj#$STAGE_DIR/}
+    EMPTY="$EMPTY${proj#"$BUILD_DIR"/}
 "
     write_source_note "$(dirname "$gitdir")" "$proj/SOURCE-NOT-COLLECTED.txt" \
       "$minor" "$(basename "$proj")"
@@ -230,15 +290,16 @@ write_sidecar_readme() {
   } > "$readme"
 }
 
-log "rebuilding staging tree at $STAGE_DIR"
-# Clear the CONTENTS, never the directory itself. $STAGE_DIR is bind-mounted
-# into the running OpenGrok container, and a bind mount resolves to an inode:
-# `rm -rf $STAGE_DIR && mkdir` makes a NEW inode, leaving the container looking
-# at the deleted one -- /opengrok/src reads as empty inside, every project
-# vanishes from the webapp, and every /xref/<anything> 404s until the container
-# is recreated. Hit that on 2026-07-30 by re-staging under a live container.
-mkdir -p "$STAGE_DIR"
-find "$STAGE_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+if [ "$DRY_RUN" -eq 1 ]; then
+  log "DRY RUN: building the would-be staging tree in $BUILD_DIR (nothing under $STAGE_DIR is touched)"
+else
+  log "building staging generation $STAMP (published to $STAGE_DIR when complete)"
+fi
+# $STAGE_DIR itself is never removed or recreated: it is bind-mounted into the
+# running OpenGrok container, and a bind mount resolves to an inode, so
+# `rm -rf $STAGE_DIR && mkdir` would leave the container looking at the deleted
+# one (/opengrok/src empty, every /xref/ 404 -- 2026-07-30). The build happens
+# off to the side and only the per-project symlinks inside it change.
 
 # Phase A: /srv/sources-ocp<ver>/  (ver like 4.20.22 — three dotted parts; the
 # *.*.* glob excludes the single-dotted "<minor>-operators" dirs and srpms).
@@ -258,7 +319,7 @@ for ver in $(printf '%s' "$a_all" | sort -V); do
     continue
   fi
   log "Phase A: ocp-$ver"
-  stage_or_note_empty "$SRV_ROOT/sources-ocp$ver/git" "$STAGE_DIR/ocp-$ver" "${ver%.*}"
+  stage_or_note_empty "$SRV_ROOT/sources-ocp$ver/git" "$BUILD_DIR/ocp-$ver" "${ver%.*}"
   # repo -> staged project path, so a layered product that could not fetch a
   # repo can at least point at the payload build of it. Only 17 of the 82
   # unfetchable layered-4.18 repos are in the payload (measured 2026-07-30) --
@@ -286,7 +347,7 @@ for m in "$SRV_ROOT"/sources-ocp[0-9]*-operators; do
   esac
   is_allowed "$minor" || { log "Phase B: $proj (skipped)"; continue; }
   log "Phase B: $proj"
-  stage_or_note_empty "$m/git" "$STAGE_DIR/$proj" "$minor"
+  stage_or_note_empty "$m/git" "$BUILD_DIR/$proj" "$minor"
 done
 
 # Phase B-operand: /srv/sources-layered-ocp<minor>/<product>/git/  (cnv/acs/mce/...)
@@ -305,7 +366,7 @@ for m in "$SRV_ROOT"/sources-layered-ocp[0-9]*; do
   [ -d "$m" ] || continue
   minor="$(basename "$m" | sed -E 's/^sources-layered-ocp//')"
   is_allowed "$minor" || { log "Phase B-operand: layered-$minor (skipped)"; continue; }
-  lay="$STAGE_DIR/layered-$minor"
+  lay="$BUILD_DIR/layered-$minor"
   sidecar=""
   for p in "$m"/*/; do
     [ -d "$p/git" ] || continue
@@ -363,7 +424,7 @@ if [ -d "$srpms_dir/by-ocp" ]; then
       continue
     fi
     ocp_ver="$srpms_dir/by-ocp/$ver/"
-    proj="$STAGE_DIR/srpms-$ver"
+    proj="$BUILD_DIR/srpms-$ver"
     mkdir -p "$proj"
     n=0
     for pkg in "$ocp_ver"*/; do
@@ -380,8 +441,8 @@ else
   log "Phase A-rpm: srpms (skipped — by-ocp/ not found)"
 fi
 
-log "done. projects:"
-ls -1 "$STAGE_DIR" >&2
+log "built. projects:"
+ls -1 "$BUILD_DIR" >&2
 
 # --- symlink cycles ------------------------------------------------------
 # A cycle anywhere under the staged tree makes OpenGrok's post-index cleanup
@@ -402,19 +463,45 @@ elif ! command -v python3 >/dev/null 2>&1; then
   log "WARNING: python3 not found — symlink cycle check skipped"
 else
   log "scanning the staged tree for symlink cycles (walks every indexed file; minutes)"
-  cycles="$("$SCRIPT_DIR/find-symlink-cycles.py" -q "$STAGE_DIR" || true)"
+  cycles="$("$SCRIPT_DIR/find-symlink-cycles.py" -q "$BUILD_DIR" || true)"
   if [ -n "$cycles" ]; then
     log "SYMLINK CYCLES FOUND ($(printf '%s\n' "$cycles" | grep -c .)) — the indexer will"
     log "  spin forever on these unless the subtree is in config/opengrok-ignore.txt:"
     printf '%s\n' "$cycles" | sed 's/^/[stage-sources]   /' >&2
   else
-    log "no symlink cycles under $STAGE_DIR"
+    log "no symlink cycles under $BUILD_DIR"
   fi
 fi
 
 if [ -n "$EMPTY" ]; then
   log "no source collected — SOURCE-NOT-COLLECTED.txt written instead ($(printf '%s' "$EMPTY" | grep -c . ) entries):"
   printf '%s' "$EMPTY" | sed 's/^/[stage-sources]   /' >&2
+fi
+
+# --- diff / publish ------------------------------------------------------
+# Both paths print the project diff against what is published now. A dry-run
+# stops there; a real run renames the build to its final generation name
+# (atomic, same directory) and re-points the per-project links at it.
+log "project changes against the published tree ($STAGE_DIR):"
+python3 "$SCRIPT_DIR/stage-diff.py" "$STAGE_DIR" "$BUILD_DIR" | sed 's/^/[stage-sources]   /' >&2 \
+  || log "WARNING: stage-diff.py failed — diff not shown"
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  TREE_REF="$BUILD_DIR"   # orphans are judged against the would-be tree
+else
+  mv -- "$BUILD_DIR" "$GEN_DIR"
+  BUILD_DIR="$GEN_DIR"
+  if [ -e "$STAGE_DIR" ] && [ -L "$STAGE_DIR" ]; then
+    # A symlinked root would be resolved once by podman and by OpenGrok's
+    # source-root canonicalisation; refuse rather than half-work.
+    log "ERROR: $STAGE_DIR is a symlink; it must be a real directory (see lib-stage.sh: generation swap)"
+    exit 1
+  fi
+  publish_generation "$GEN_DIR" "$STAGE_DIR" "$STAGE_GEN_ROOT/legacy-$STAMP"
+  PUBLISHED=1
+  log "published generation $STAMP to $STAGE_DIR"
+  prune_generations "$STAGE_GEN_ROOT" "$GEN_DIR" "$STAGE_KEEP_PREVIOUS"
+  TREE_REF="$STAGE_DIR"
 fi
 
 # --- orphaned index/xref -------------------------------------------------
@@ -429,7 +516,7 @@ for sub in index xref; do
   for d in "$DATA_DIR/$sub"/*/; do
     [ -d "$d" ] || continue
     p="$(basename "$d")"
-    [ -e "$STAGE_DIR/$p" ] && continue
+    [ -e "$TREE_REF/$p" ] && continue
     orphans="$orphans$DATA_DIR/$sub/$p
 "
   done
@@ -437,14 +524,14 @@ done
 
 if [ -z "$orphans" ]; then
   if [ "$EXPECT_ORPHANS_SET" -eq 1 ]; then
-    expect_norm=$(printf '%s\n' "$EXPECTED_ORPHANS" | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd,)
+    expect_norm=$(printf '%s\n' "$EXPECTED_ORPHANS" | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd, -)
     if [ -n "$expect_norm" ]; then
       echo "ERROR: orphan projects changed (expected [$expect_norm], got [])" >&2
       exit 1
     fi
   fi
   log "no orphaned index/xref under $DATA_DIR"
-elif [ "$PRUNE_INDEX" -eq 1 ]; then
+elif [ "$PRUNE_INDEX" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
   while IFS= read -r d; do
     [ -n "$d" ] || continue
     case "$(basename "$d")" in
@@ -453,9 +540,9 @@ elif [ "$PRUNE_INDEX" -eq 1 ]; then
   done <<EOF
 $orphans
 EOF
-  actual_norm=$(printf '%s' "$orphans" | while IFS= read -r d; do [ -n "$d" ] && basename "$d"; done | sort -u | paste -sd,)
+  actual_norm=$(printf '%s' "$orphans" | while IFS= read -r d; do [ -n "$d" ] && basename "$d"; done | sort -u | paste -sd, -)
   if [ "$EXPECT_ORPHANS_SET" -eq 1 ]; then
-    expect_norm=$(printf '%s\n' "$EXPECTED_ORPHANS" | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd,)
+    expect_norm=$(printf '%s\n' "$EXPECTED_ORPHANS" | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd, -)
     if [ "$actual_norm" != "$expect_norm" ]; then
       echo "ERROR: orphan projects changed (expected [$expect_norm], got [$actual_norm]); aborting prune" >&2
       exit 1
@@ -477,9 +564,13 @@ else
   done <<EOF
 $orphans
 EOF
-  log "orphaned index/xref (no longer staged) — re-run with --prune-index to delete:"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY RUN: orphaned index/xref once this tree is published (--prune-index would delete; nothing deleted now):"
+  else
+    log "orphaned index/xref (no longer staged) — re-run with --prune-index to delete:"
+  fi
   if [ "$has_comma" -eq 0 ]; then
-    actual_norm=$(printf '%s' "$orphans" | while IFS= read -r d; do [ -n "$d" ] && basename "$d"; done | sort -u | paste -sd,)
+    actual_norm=$(printf '%s' "$orphans" | while IFS= read -r d; do [ -n "$d" ] && basename "$d"; done | sort -u | paste -sd, -)
     log "orphan projects: $actual_norm"
   fi
   printf '%s' "$orphans" | while IFS= read -r d; do
@@ -488,3 +579,6 @@ EOF
   done
 fi
 
+if [ "$DRY_RUN" -eq 1 ]; then
+  log "DRY RUN complete: nothing under $STAGE_DIR, $STAGE_GEN_ROOT or $DATA_DIR was changed"
+fi

@@ -275,7 +275,14 @@ bind mount resolves to an **inode**, not a path — `rm -rf $STAGE_DIR && mkdir`
 leaves the container looking at the deleted inode, `/opengrok/src` reads as
 empty inside, every project disappears from the webapp and **every**
 `/xref/...` 404s, including fully-indexed projects nobody touched.
-`stage-sources.sh` now clears the children and keeps the directory. The index
+`stage-sources.sh` now clears the children and keeps the directory. **(2026-12)
+It no longer clears anything in place either:** it builds a new generation
+under `/srv/opengrok-src.gen/` and atomically re-points per-project symlinks,
+so the root keeps its inode and the container never sees a partial tree (see
+opengrok/README.md, "Staging generations"). Do not "simplify" that into making
+`/srv/opengrok-src` itself the swapped symlink: podman resolves a symlinked
+bind source once, and OpenGrok canonicalises its source root, so the container
+would stay pinned to the generation current at its creation. The index
 under `/srv/opengrok-data` is never affected, which is what makes this so easy
 to misdiagnose as "not indexed yet" (it was, for an hour). Tell them apart with
 `podman exec casket-ocp-grok ls /opengrok/src | wc -l` against the host count;
@@ -475,7 +482,14 @@ casket content. The 11-16 trees per minor whose names changed were dangling
 inside the container and were never indexed. For example, the container still
 listed `machine-deletion-remediation-rhel9-operator-vrelease` while the host
 had `-v0.5.0`. Check with `podman exec casket-ocp-grok ls <mount>/<product>/git/`
-against the host. Recreating the container is the only fix.
+against the host. Recreating the container was the only fix then. **(2026-12)
+`run-opengrok.sh` now binds the casket parent `/srv` once with `ro,rslave`, so
+host-side mounts and swaps propagate into the running container.** This needs
+`/srv` on a shared host mount (`findmnt -o TARGET,PROPAGATION -T /srv`). A
+container created with `OPENGROK_MOUNT_MODE=per-mount`, or before this change,
+still has the old `rprivate` binds and still needs a recreate. Check which one
+you have with `podman inspect casket-ocp-grok --format '{{json .Mounts}}'`
+(look for `"Propagation":"rslave"` on `/srv`).
 
 **The recommended `-Xmx2g` is too small for a layered project with heavy churn
 (2026-09-27).** That recreate's startup sync logged `Sync done`. But all three
