@@ -223,3 +223,41 @@ def test_rule_g_off_without_map_or_image(monkeypatch, capsys, map_file):
     assert _resolve(monkeypatch, capsys, {}, ["x"], map_file)[-1] == "z:none"
     other = "registry.redhat.io/container-native-virtualization/virt-x@sha256:1"
     assert _resolve(monkeypatch, capsys, {}, ["x", "", other], map_file)[-1] == "z:none"
+
+
+# ------------------------------------------------- edge cases (coverage)
+def test_map_rows_malformed_fields():
+    odd_git = {"content": {"source": {"git": "not-a-dict"}}, "name": "x/odd"}
+    odd_keys = dict(LSO, delivery={"delivery_repo_names": [None, "", 7, "openshift4/ok"]},
+                    name=None)
+    rows = obd.map_rows([("odd.yml", odd_git), ("keys.yml", odd_keys)], "4.20")
+    assert [r[0] for r in rows] == ["openshift4/ok"]
+
+
+def test_fetch_uses_user_agent(monkeypatch):
+    seen = {}
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"blob"
+
+    def fake_urlopen(req, timeout):
+        seen["ua"], seen["timeout"] = req.get_header("User-agent"), timeout
+        return Resp()
+
+    monkeypatch.setattr(obd.urllib.request, "urlopen", fake_urlopen)
+    assert obd._fetch("https://example.com/x") == b"blob"
+    assert seen == {"ua": obd.UA, "timeout": 60}
+
+
+def test_cli_map_prints_path(store, monkeypatch, capsys):
+    monkeypatch.delenv("CASKET_OCP_BUILD_DATA", raising=False)
+    obd.ensure_map("4.20", fetch=lambda u: _tarball({"lso.yml": LSO}))
+    assert obd.main(["map", "-m", "4.20"]) == 0
+    assert capsys.readouterr().out.strip() == str(store / "openshift-4.20" / "map.tsv")
