@@ -285,10 +285,11 @@ else
   find "$STAGE_GEN_ROOT" -mindepth 1 -maxdepth 1 -name '.building-*' -exec rm -rf -- {} +
   mkdir -p "$BUILD_DIR"
 fi
+RETAIN_GEN=0
 PUBLISHED=0
 cleanup() {
   rm -f "$PHASE_A_MAP"
-  if [ "$PUBLISHED" -eq 0 ] && [ -n "${BUILD_DIR:-}" ]; then rm -rf -- "$BUILD_DIR"; fi
+  if [ "$RETAIN_GEN" -eq 0 ] && [ "$PUBLISHED" -eq 0 ] && [ -n "${BUILD_DIR:-}" ]; then rm -rf -- "$BUILD_DIR"; fi
 }
 trap cleanup EXIT
 
@@ -581,6 +582,9 @@ else
     log "ERROR: $STAGE_DIR is a symlink; it must be a real directory (see lib-stage.sh: generation swap)"
     exit 1
   fi
+  # Retain $GEN_DIR once link switching starts so a partial failure never
+  # leaves live project links dangling.
+  RETAIN_GEN=1
   publish_generation "$GEN_DIR" "$STAGE_DIR" "$STAGE_GEN_ROOT/legacy-$STAMP"
   PUBLISHED=1
   log "published generation $STAMP to $STAGE_DIR"

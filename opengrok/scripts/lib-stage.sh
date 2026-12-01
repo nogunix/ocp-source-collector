@@ -263,9 +263,10 @@ orphan_paths() {
 
 # prune_plan_json <data-dir> <tree> — the canonical plan body (no id/stamp).
 prune_plan_json() {
-    local data="$1" tree="$2" staged
-    staged="$(find "$tree" -mindepth 1 -maxdepth 1 ! -name '.*' -exec basename {} \; 2>/dev/null \
-              | sort | jq -R -s -c 'split("\n") | map(select(length > 0))')"
+    local data="$1" tree="$2" raw staged
+    [ -d "$tree" ] || { echo "ERROR: staging tree missing: $tree" >&2; return 1; }
+    raw="$(find "$tree" -mindepth 1 -maxdepth 1 ! -name '.*' -exec basename {} \;)" || return 1
+    staged="$(printf '%s\n' "$raw" | sort | jq -R -s -c 'split("\n") | map(select(length > 0))')" || return 1
     orphan_paths "$data" "$tree" | jq -R -s -S -c \
         --arg data_dir "$data" --argjson staged "$staged" --argjson version "$STAGE_PLAN_VERSION" '
         split("\n") | map(select(length > 0))

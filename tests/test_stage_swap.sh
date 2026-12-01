@@ -82,7 +82,8 @@ mkdir -p "$SRV/sources-ocp4.20.1/git/etcd-0123456789ab" "$SRV/sources-ocp4.20.2/
          "$SRV/opengrok-data/index/ocp-4.19.9" "$CFG"
 printf '4.20\nkeep-patches: 1\n' > "$CFG/opengrok-minors.txt"
 run_stage() {
-    STAGE_DIR="$SRV/opengrok-src" SRV_ROOT="$SRV" DATA_DIR="$SRV/opengrok-data" \
+    STAGE_DIR="$SRV/opengrok-src" STAGE_GEN_ROOT="$SRV/opengrok-src.gen" STAGE_KEEP_PREVIOUS=1 \
+    SRV_ROOT="$SRV" DATA_DIR="$SRV/opengrok-data" \
     CONFIG_DIR="$CFG" SKIP_CYCLE_CHECK=1 TMPDIR="$T" bash "$OG/stage-sources.sh" "$@" 2>"$T/stage.log"
 }
 # Pre-generation layout: a real dir, as left by the old in-place rebuild.
