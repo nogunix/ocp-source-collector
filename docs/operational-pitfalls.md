@@ -28,6 +28,13 @@ link keeps the data alive until the work dirs themselves are deleted.
 `$CASKET_SUBMODULE_STORE` is the same trap: staging is store→stage hardlinks,
 so a store on a different fs from the stage degrades to full copies.
 
+`$CASKET_GIT_STORE` (git source tarballs, optional) sidesteps it: when the
+store is on another filesystem the per-minor `10-git/` / `20-git/` entry is a
+**symlink** into the store rather than a copy. Deleting the store therefore
+leaves dangling links; the next fetch notices (the verify step follows the
+link), removes them and re-downloads. See "Storage tiers" in
+[operations.md](operations.md#storage-tiers).
+
 ### Manifest matching quirks
 
 Real repos do not use textbook filenames: openshift/ironic pins in

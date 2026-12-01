@@ -181,6 +181,8 @@ See [docs/operations.md](docs/operations.md) for the full flow.
 | `CASKET_OUT` | `/mnt/hdd/casket-ocp` | Final `.sqfs.xz` output directory |
 | `CASKET_DEP_STORE` | `$CASKET_WORK/dep-store` | Language dependency archive store |
 | `CASKET_SUBMODULE_STORE` | `$CASKET_WORK/submodule-store` | Submodule archive store |
+| `CASKET_GIT_STORE` | unset (per-minor copies) | Shared git source tarball store, keyed by (repo, commit) |
+| `CASKET_SRPM_DIR` | `$CASKET_WORK/phase-a-rpm/srpms` | Merged SRPM corpus that A-rpm packaging extracts |
 
 Run `./scripts/casket-doctor.sh --build` to check tools, registry auth and free
 space before starting.

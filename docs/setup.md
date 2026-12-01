@@ -34,7 +34,7 @@ Approximate capacity requirements (full configuration as of 2026-07):
 | Build intermediates | ~150G peak | Can be deleted after completion |
 | OpenGrok index (optional) | ~150-250G (default) / ~900G full | Only needed for Web UI search. Without it, casket-mcp/ripgrep still work. Default indexes only the minors in `config/opengrok-minors.txt` (latest 3-4 minors) |
 
-SSD/HDD split is flexible (the reference host uses "SSD = build work + OpenGrok index / HDD = artifacts", but this is a sizing decision, not a requirement). Indexing all minors requires ~900G, so the default indexes a subset on SSD. Environment variables for changing locations: `CASKET_WORK` (work root, default = this repo's checkout location), `CASKET_OUT` (artifacts, default `/mnt/hdd/casket-ocp`), OpenGrok index uses `DATA_VOLUME=<path>`.
+SSD/HDD split is flexible (the reference host uses "SSD = build work + OpenGrok index / HDD = artifacts", but this is a sizing decision, not a requirement). Indexing all minors requires ~900G, so the default indexes a subset on SSD. Environment variables for changing locations: `CASKET_WORK` (work root, default = this repo's checkout location), `CASKET_OUT` (artifacts, default `/mnt/hdd/casket-ocp`), OpenGrok index uses `DATA_VOLUME=<path>`. Persistent caches (`CASKET_DEP_STORE`, `CASKET_GIT_STORE`, `CASKET_SRPM_DIR`) should go on bulk storage — see "Storage tiers" in [operations.md](operations.md#storage-tiers).
 
 ## 4. Build and mount
 

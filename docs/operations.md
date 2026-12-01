@@ -130,6 +130,44 @@ journalctl --user -u upstream-link-check.service -e    # NEW ROT / RENAMED lines
 
 A failed unit means NEW rot. After reviewing it, accept it with `python3 scripts/check-upstream-links.py --write-baseline`. The GitHub token is taken the same way as for auto-update (`GITHUB_TOKEN`, else `gh auth token`). If no caskets are mounted, the export refuses to overwrite the manifest and the unit fails. It never passes on an empty manifest.
 
+## Storage tiers
+
+Two tiers, with a hard boundary between them (issue #22):
+
+| Tier | Holds | Why |
+|------|-------|-----|
+| **Fast** (SSD, `$CASKET_WORK`) | OpenGrok index/xrefs (`DATA_VOLUME`), the **active single-unit** `stage/` / `50-out/` | latency- and inode-sensitive; `mksquashfs` and the indexer thrash it |
+| **Bulk** (HDD) | every persistent cache: `CASKET_DEP_STORE` (+ sibling `-cache`), `CASKET_GIT_STORE` (git source tarballs), `CASKET_SRPM_DIR` (SRPM corpus), finished artifacts (`CASKET_OUT`) | regenerable or read-mostly, and large |
+
+Set the stores in `~/.config/casket/build.env` (template:
+`systemd/casket-build.env.example`). `CASKET_GIT_STORE` is optional: unset,
+each `ocp<VER>/10-git/` and `phase-b*/…/20-git/` keeps its own copy, as before.
+Set, every exact-commit archive is downloaded once into
+`$CASKET_GIT_STORE/<host>/<owner>/<repo>/<sha>.tar.gz` and the per-minor dir
+gets a hardlink (same filesystem) or a symlink (across filesystems) instead of
+a second copy. Tag/branch fallback archives are mutable, so they are never
+stored. Every download, store or not, lands in a temp file, is verified
+(`gzip -t` + `tar -t`) and only then renamed into place; a pre-existing
+archive that fails the check is deleted and re-fetched (issue #20).
+
+Any further persistent cache (e.g. a per-product b-operand stage cache)
+follows the same rule: a `CASKET_*` knob in `lib.sh`, bulk storage by default
+in `build.env`, hardlink into the stage when on the same filesystem.
+
+`CASKET_SUBMODULE_STORE` is the one cache that deliberately shares the
+stage's filesystem: staging from it is store→stage hardlinks, and across
+filesystems those degrade to full copies
+([operational-pitfalls.md](operational-pitfalls.md#cross-filesystem-hardlink-trap-casket_dep_store)).
+
+`./scripts/casket-doctor.sh --build` checks the boundary (WARN only):
+
+- a `CASKET_DEP_STORE` / `CASKET_GIT_STORE` / `CASKET_SRPM_DIR` that resolves
+  onto the same filesystem as `$CASKET_WORK` (or is unset);
+- leftover stages — any `50-out/` or `phase-b-operand/_layered/<minor>` while
+  no build is running (`casket-build.sh` normally reclaims them);
+- leftover `ocp<VER>/` work dirs whose patch is already registered staged or
+  live — disposable once the `.sqfs.xz` exists.
+
 ## Mount management (since 2026-07-11, fstab-less)
 
 Casket mounts are no longer written to fstab (removed after it grew to 50+ lines; all casket lines were removed at the time of `/etc/fstab.bak-20260711-pre-reconciler`). The single sources of truth are:

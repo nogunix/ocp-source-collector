@@ -21,6 +21,40 @@ ok()   { printf 'OK    %s\n' "$*"; }
 warn() { printf 'WARN  %s\n' "$*"; }
 bad()  { printf 'FAIL  %s\n' "$*"; FAIL=1; }
 
+# fs_mount_of <path> -> mount point holding <path>, or of its nearest existing
+# ancestor (a store dir may not exist yet). `df -P` is the same on GNU and BSD.
+fs_mount_of() {
+    local p="$1"
+    while [[ -n "$p" && ! -e "$p" ]]; do p="$(dirname "$p")"; done
+    df -P "${p:-/}" 2>/dev/null | awk 'NR==2 {print $NF}'
+}
+
+# leftover_stages <work> -> staging dirs a finished build should have
+# reclaimed: any 50-out/ (ocp<VER>/, phase-a-rpm/, phase-b*/<minor>/,
+# phase-b-operand/<pkg>/<minor>/) and b-operand's _layered/<minor> farm.
+leftover_stages() {
+    local w="$1"
+    find "$w" -mindepth 2 -maxdepth 4 -type d -name 50-out -prune -print 2>/dev/null
+    find "$w/phase-b-operand/_layered" -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null
+}
+
+# leftover_phase_a_workdirs <work> <registry-json> -> ocp<VER>/ dirs whose
+# patch is the fingerprint of a staged or live phase-a entry, i.e. whose
+# casket already exists, so the whole work dir is disposable.
+leftover_phase_a_workdirs() {
+    local w="$1" json="$2" d ver
+    [[ -n "$json" ]] || return 0
+    for d in "$w"/ocp[0-9]*/; do
+        [[ -d "$d" ]] || continue
+        d="${d%/}"; ver="${d##*/ocp}"
+        jq -e --arg v "$ver" \
+            'any(.[]; .fingerprint == $v and (.status == "live" or .status == "staged"))' \
+            <<<"$json" >/dev/null 2>&1 && printf '%s\n' "$d"
+    done
+}
+
+[[ "${CASKET_DOCTOR_LIB_ONLY:-0}" == "1" ]] && return 0 2>/dev/null
+
 echo "# casket-doctor ($MODE mode)  CASKET_WORK=$CASKET_WORK"
 
 # --- common: viewing ---------------------------------------------------
@@ -100,6 +134,51 @@ if [[ "$MODE" == "build" ]]; then
     avail_gb=$(df -BG --output=avail "$CASKET_WORK" | tail -1 | tr -dc 0-9)
     (( avail_gb >= 200 )) && ok "work space: ${avail_gb}G free at CASKET_WORK" \
         || warn "work space: only ${avail_gb}G free at CASKET_WORK (a full B rebuild wants ~150G transient)"
+fi
+
+# --- storage tiers (docs/operations.md "Storage tiers") ------------------
+# Fast storage (CASKET_WORK) is for the active stage and the OpenGrok index;
+# persistent caches belong on bulk storage. Both checks are WARN-only.
+if [[ "$MODE" == "build" ]]; then
+    load_build_env
+    work_fs="$(fs_mount_of "$CASKET_WORK")"
+    for v in CASKET_DEP_STORE CASKET_GIT_STORE CASKET_SRPM_DIR; do
+        val="${!v:-}"
+        if [[ -z "$val" ]]; then
+            case "$v" in
+                CASKET_DEP_STORE) warn "$v unset: collect-deps falls back to \$CASKET_WORK/dep-store on the work fs ($work_fs)" ;;
+                CASKET_GIT_STORE) warn "$v unset: every minor keeps its own copy of each git tarball under \$CASKET_WORK" ;;
+            esac
+            continue
+        fi
+        # The SRPM corpus only exists on an a-rpm build host.
+        [[ "$v" == CASKET_SRPM_DIR && ! -d "$val" ]] && continue
+        fs="$(fs_mount_of "$val")"
+        if [[ -n "$fs" && "$fs" == "$work_fs" ]]; then
+            warn "$v=$val is on the same filesystem as CASKET_WORK ($fs); move this cache to bulk storage"
+        else
+            ok "$v=$val on ${fs:-?} (not the work fs)"
+        fi
+    done
+    # Store->stage staging is hardlinks, so this store sharing the stage's fs is
+    # deliberate (operational-pitfalls.md "Cross-filesystem hardlink trap").
+    [[ -n "${CASKET_SUBMODULE_STORE:-}" ]] \
+        && ok "CASKET_SUBMODULE_STORE=$CASKET_SUBMODULE_STORE on $(fs_mount_of "$CASKET_SUBMODULE_STORE") (hardlinked into stages)"
+
+    # Leftover intermediates. A running build owns its stage, so say nothing then.
+    if pgrep -f 'casket-build.sh|collect-deps.py|mksquashfs' >/dev/null 2>&1; then
+        ok "leftover check skipped: a build is running"
+    else
+        while IFS= read -r d; do
+            warn "leftover stage: $d (casket-build.sh reclaims these; delete if no build needs it)"
+        done < <(leftover_stages "$CASKET_WORK")
+        if [[ -r "$CASKET_WORK/state/registry.json" ]]; then
+            while IFS= read -r d; do
+                warn "leftover workdir: $d (its casket is registered; ocp<VER>/ is disposable once the .sqfs.xz exists)"
+            done < <(leftover_phase_a_workdirs "$CASKET_WORK" \
+                        "$(python3 "$REGISTRY_PY" list --phase a --json 2>/dev/null)")
+        fi
+    fi
 fi
 
 (( FAIL )) && echo "# result: FAIL (fix the FAIL lines above)" || echo "# result: OK"
