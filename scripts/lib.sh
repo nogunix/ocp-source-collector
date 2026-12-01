@@ -174,7 +174,9 @@ casket_mkfs() {
 # gets on top of its git/ trees, in dependency order. Neither collector ever
 # fails the build; the index always runs.
 stage_enrich() {
-    local stage="$1"
+    local stage="$1" fail_mark
+    fail_mark="$(dirname "$stage")/.enrich-failed"
+    rm -f "$fail_mark"
     # A GitHub codeload archive writes every gitlink as an EMPTY DIR, so a tree
     # that uses submodules arrives as build glue with the code missing (the
     # 2026-08-19 scan: 1052 trees, all 2543 submodule dirs empty; ZTWIM's
@@ -183,9 +185,11 @@ stage_enrich() {
     # collected too. Set CASKET_COLLECT_SUBMODULES=0 to skip.
     if [[ "${CASKET_COLLECT_SUBMODULES:-1}" == "1" ]]; then
         log "expanding git submodules"
-        python3 "$SCRIPT_DIR/collect-submodules.py" "$stage" \
-            --jobs "${CASKET_SUBMODULE_JOBS:-8}" \
-            || log "collect-submodules failed (continuing with empty submodule dirs)"
+        if ! python3 "$SCRIPT_DIR/collect-submodules.py" "$stage" \
+            --jobs "${CASKET_SUBMODULE_JOBS:-8}"; then
+            log "collect-submodules failed (continuing with empty submodule dirs)"
+            printf 'submodules\n' >> "$fail_mark"
+        fi
     fi
     # Language-level dependency sources: a collected tree carries its own code,
     # but its deps only if that language vendors in-tree (Go usually, Rust/
@@ -193,8 +197,10 @@ stage_enrich() {
     # is traceable offline. Set CASKET_COLLECT_DEPS=0 to skip.
     if [[ "${CASKET_COLLECT_DEPS:-1}" == "1" ]]; then
         log "collecting language-level dependency sources"
-        python3 "$SCRIPT_DIR/collect-deps.py" "$stage" --jobs "${CASKET_DEP_JOBS:-12}" \
-            || log "collect-deps failed (continuing without deps/)"
+        if ! python3 "$SCRIPT_DIR/collect-deps.py" "$stage" --jobs "${CASKET_DEP_JOBS:-12}"; then
+            log "collect-deps failed (continuing without deps/)"
+            printf 'deps\n' >> "$fail_mark"
+        fi
     fi
     log "building source index (INDEX.tsv + by-component/ + by-repo/)"
     python3 "$SCRIPT_DIR/build-source-index.py" "$stage"

@@ -183,6 +183,10 @@ operand_cache_store() {
     key=$(printf '%s' "$inputs" | _opc_sha256 | cut -c1-32)
     stage="${CASKET_WORK}/phase-b-operand/$pkg/$minor/50-out/stage"
     [[ -d "$stage/git" ]] || { log "operand-cache: $pkg: no stage to store"; return 1; }
+    if [[ -e "$(dirname "$stage")/.enrich-failed" ]]; then
+        log "operand-cache: $pkg: skipping store (enrich collector failed)"
+        return 1
+    fi
     dir="$CASKET_OPERAND_CACHE/$pkg"
     mkdir -p "$dir" || return 1
     tmp=$(mktemp -d "$dir/.tmp-$key.XXXXXX") || return 1
