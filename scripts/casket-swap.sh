@@ -26,33 +26,76 @@
 # deliberate rollback. Phase a is additive (a new patch is a new mountpoint),
 # so an older patch there replaces nothing and is not refused.
 #
-# Usage: casket-swap.sh --phase a|a-rpm|b|b-operand --unit UNIT [--entry-id ID] [--approval-token TOKEN] [--apply] [--allow-older]
+# Plan manifests (2026-12, #23): the reviewed transition is bound by a plan
+# file instead of the old --entry-id / --approval-token pins, which captured
+# only the staged entry. The plan records the staged entry (with the artifact's
+# size+mtime), the live entry it replaces, the mountpoint and whether it is a
+# remount or a new mount, the entries --apply will retire, and --allow-older.
+# --apply-plan takes the registry lock, recomputes that same plan from current
+# state, and refuses unless it is identical; the lock is held through the mount
+# and the registry transitions, so nothing can change in between. A bare
+# --apply (no plan) is refused unless --unpinned says so explicitly.
+#
+#   casket-swap.sh --phase b --unit 4.20 --plan-out /tmp/swap-b-4.20.json    # review
+#   sudo casket-swap.sh --apply-plan /tmp/swap-b-4.20.json                    # apply exactly that
+#
+# Usage: casket-swap.sh --phase a|a-rpm|b|b-operand --unit UNIT [--allow-older] [--plan-out FILE]
+#        casket-swap.sh --apply-plan FILE
+#        casket-swap.sh --phase ... --unit ... --apply --unpinned [--allow-older]
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 source "$SCRIPT_DIR/lib.sh"
+# shellcheck source=lib-plan.sh
+source "$SCRIPT_DIR/lib-plan.sh"
 set +e +o pipefail   # we do our own error handling below; don't abort mid-loop
 
-PHASE=""; UNIT=""; APPLY=0; ALLOW_OLDER=0; EXPECT_ENTRY_ID=""; EXPECT_TOKEN=""
+USAGE="casket-swap.sh --phase a|a-rpm|b|b-operand --unit UNIT [--allow-older] [--plan-out FILE] | --apply-plan FILE | --apply --unpinned"
+PHASE=""; UNIT=""; APPLY=0; ALLOW_OLDER=0; UNPINNED=0; PLAN_OUT=""; APPLY_PLAN=""
 while (( $# )); do
     case "$1" in
         --phase) PHASE="$2"; shift 2 ;;
         --unit)  UNIT="$2";  shift 2 ;;
-        --entry-id) EXPECT_ENTRY_ID="$2"; shift 2 ;;
-        --approval-token) EXPECT_TOKEN="$2"; shift 2 ;;
+        --plan-out) PLAN_OUT="$2"; shift 2 ;;
+        --apply-plan) APPLY_PLAN="$2"; APPLY=1; shift 2 ;;
         --apply) APPLY=1;    shift ;;
+        --unpinned) UNPINNED=1; shift ;;
         --allow-older) ALLOW_OLDER=1; shift ;;
-        -h|--help) echo "casket-swap.sh --phase a|a-rpm|b|b-operand --unit UNIT [--entry-id ID] [--approval-token TOKEN] [--apply] [--allow-older]"; exit 0 ;;
+        --entry-id|--approval-token)
+            die "$1 was replaced by plan manifests: dry-run with --plan-out FILE, then --apply-plan FILE" ;;
+        -h|--help) echo "$USAGE"; exit 0 ;;
         *) die "unknown arg: $1" ;;
     esac
 done
+require_cmd python3 jq mountpoint sha256sum stat flock
+
+[[ -n "$PLAN_OUT" && $APPLY -eq 1 ]] && die "--plan-out is for the dry-run; apply the written plan with --apply-plan"
+[[ -n "$APPLY_PLAN" && $UNPINNED -eq 1 ]] && die "--unpinned and --apply-plan are mutually exclusive"
+if (( APPLY )) && [[ -z "$APPLY_PLAN" ]] && (( ! UNPINNED )); then
+    die "--apply needs a reviewed plan: dry-run with --plan-out FILE, then --apply-plan FILE (or pass --unpinned to apply whatever is current)"
+fi
+
+PLANNED=""
+if [[ -n "$APPLY_PLAN" ]]; then
+    PLANNED=$(plan_load "$APPLY_PLAN" casket-swap) || exit 1
+    p_phase=$(jq -r .phase <<<"$PLANNED"); p_unit=$(jq -r .unit <<<"$PLANNED")
+    [[ -z "$PHASE" || "$PHASE" == "$p_phase" ]] || die "--phase $PHASE does not match the plan ($p_phase)"
+    [[ -z "$UNIT"  || "$UNIT"  == "$p_unit"  ]] || die "--unit $UNIT does not match the plan ($p_unit)"
+    PHASE="$p_phase"; UNIT="$p_unit"
+    # --allow-older is part of what was reviewed; it comes from the plan.
+    (( ALLOW_OLDER )) && [[ $(jq -r .allow_older <<<"$PLANNED") != true ]] \
+        && die "--allow-older was not part of the reviewed plan; re-run the dry-run with it"
+    [[ $(jq -r .allow_older <<<"$PLANNED") == true ]] && ALLOW_OLDER=1
+fi
 case "$PHASE" in a|a-rpm|b|b-operand) ;; *) die "--phase required: a|a-rpm|b|b-operand" ;; esac
 [[ -n "$UNIT" ]] || die "--unit required"
-require_cmd python3 jq mountpoint sha256sum
 
 if (( APPLY )) && [[ $EUID -ne 0 ]]; then
     die "--apply mounts/unmounts; re-run with sudo"
 fi
+# Hold the registry lock from the first read to the last transition: every
+# precondition checked below stays true through the mount and the updates.
+(( APPLY )) && registry_lock_acquire
 
 STAGED_JSON=$(python3 "$REGISTRY_PY" get --phase "$PHASE" --unit "$UNIT" --status staged 2>/dev/null)
 [[ -n "$STAGED_JSON" ]] || die "no staged build for ${PHASE}-${UNIT}; run casket-build.sh --phase $PHASE --unit $UNIT --apply first"
@@ -60,13 +103,6 @@ STAGED_ENTRY_ID=$(echo "$STAGED_JSON" | jq -r '.entry_id')
 STAGED_ARTIFACT=$(echo "$STAGED_JSON" | jq -r '.artifact_path')
 STAGED_MOUNT=$(echo "$STAGED_JSON" | jq -r '.mount_path')
 STAGED_BUILT=$(echo "$STAGED_JSON" | jq -r '.built_at // empty')
-APPROVAL_TOKEN=$(printf '%s:%s:%s\n' "$STAGED_ENTRY_ID" "$STAGED_ARTIFACT" "$STAGED_BUILT" | sha256sum | cut -c1-12)
-if [[ -n "$EXPECT_ENTRY_ID" && "$STAGED_ENTRY_ID" != "$EXPECT_ENTRY_ID" ]]; then
-    die "staged entry_id changed for ${PHASE}-${UNIT} (expected $EXPECT_ENTRY_ID, got $STAGED_ENTRY_ID); re-run dry-run and re-approve"
-fi
-if [[ -n "$EXPECT_TOKEN" && "$APPROVAL_TOKEN" != "$EXPECT_TOKEN" ]]; then
-    die "staged approval_token changed for ${PHASE}-${UNIT} (expected $EXPECT_TOKEN, got $APPROVAL_TOKEN); re-run dry-run and re-approve"
-fi
 [[ -s "$STAGED_ARTIFACT" ]] || die "staged artifact missing on disk: $STAGED_ARTIFACT"
 
 LIVE_JSON=$(python3 "$REGISTRY_PY" get --phase "$PHASE" --unit "$UNIT" --status live 2>/dev/null)
@@ -96,7 +132,6 @@ run() {
 
 echo "unit:     ${PHASE}-${UNIT}"
 echo "entry_id: $STAGED_ENTRY_ID"
-echo "approval_token: $APPROVAL_TOKEN"
 echo "mount:    $STAGED_MOUNT"
 echo "current:  ${LIVE_ARTIFACT:-<none live yet>}${LIVE_BUILT:+  (built $LIVE_BUILT)}"
 echo "new:      $STAGED_ARTIFACT${STAGED_BUILT:+  (built $STAGED_BUILT)}"
@@ -118,6 +153,40 @@ if [[ -n "$LIVE_BUILT" && -n "$STAGED_BUILT" && "$LIVE_MOUNT" == "$STAGED_MOUNT"
     fi
 fi
 
+# The complete transition --apply would perform. Phase a is additive: it
+# retires nothing. The replace-in-place phases retire every live entry of the
+# unit (transition --retire-previous) plus the superseded staged ones.
+ALL_LIVE_IDS=$(python3 "$REGISTRY_PY" list --phase "$PHASE" --unit "$UNIT" --status live 2>/dev/null \
+    | awk -F'\t' 'NR>1 {print $1}' | paste -sd' ')
+RETIRE_IDS=""
+[[ "$PHASE" != "a" ]] && RETIRE_IDS="$ALL_LIVE_IDS $OTHER_STAGED"
+MOUNT_ACTION=add
+mountpoint -q "$STAGED_MOUNT" 2>/dev/null && MOUNT_ACTION=remount
+CURRENT_PLAN=$(jq -n -S -c \
+    --argjson version "$PLAN_VERSION" \
+    --arg phase "$PHASE" --arg unit "$UNIT" \
+    --argjson staged "$(jq -c '{entry_id, artifact_path, built_at, fingerprint, status}' <<<"$STAGED_JSON")" \
+    --argjson staged_stat "$(artifact_stat "$STAGED_ARTIFACT")" \
+    --argjson live "$( [[ -n "$LIVE_JSON" ]] && jq -c '{entry_id, artifact_path, built_at, mount_path}' <<<"$LIVE_JSON" || echo null)" \
+    --arg mount_path "$STAGED_MOUNT" --arg mount_action "$MOUNT_ACTION" \
+    --arg retire "$RETIRE_IDS" \
+    --argjson allow_older "$( (( ALLOW_OLDER )) && echo true || echo false)" \
+    '{kind: "casket-swap", version: $version, phase: $phase, unit: $unit,
+      staged: ($staged + {stat: $staged_stat}), live: $live,
+      mount_path: $mount_path, mount_action: $mount_action,
+      retire_entry_ids: ($retire | split(" ") | map(select(length > 0) | tonumber) | unique),
+      allow_older: $allow_older}')
+echo "plan_id:  $(plan_id_of "$CURRENT_PLAN")"
+
+if [[ -n "$PLAN_OUT" ]]; then
+    plan_write "$PLAN_OUT" "$CURRENT_PLAN" >/dev/null || exit 1
+    echo "plan:     written to $PLAN_OUT -- review it, then: sudo $0 --apply-plan $PLAN_OUT"
+fi
+if [[ -n "$APPLY_PLAN" ]]; then
+    plan_require_match "$PLANNED" "$CURRENT_PLAN" "$APPLY_PLAN"
+    log "plan $APPLY_PLAN matches current state (plan_id $(plan_id_of "$CURRENT_PLAN"))"
+fi
+
 # 1. Replace the mount in place (no fstab involved).
 if mountpoint -q "$STAGED_MOUNT" 2>/dev/null; then
     echo "SWAP: remount $STAGED_MOUNT"
@@ -135,7 +204,9 @@ if (( APPLY )); then
     fi
     RETIRE_FLAG=()
     [[ "$PHASE" != "a" ]] && RETIRE_FLAG=(--retire-previous)
-    python3 "$REGISTRY_PY" transition --entry-id "$STAGED_ENTRY_ID" --to live --mount-path "$STAGED_MOUNT" "${RETIRE_FLAG[@]}"
+    python3 "$REGISTRY_PY" transition --entry-id "$STAGED_ENTRY_ID" --to live --expect-status staged \
+        --mount-path "$STAGED_MOUNT" "${RETIRE_FLAG[@]}" \
+        || die "registry transition of entry_id=$STAGED_ENTRY_ID failed AFTER $STAGED_MOUNT was remounted -- registry and mounts now disagree, fix by hand"
     # Only claim a retirement that happened: a unit's first swap has no live
     # entry, and printing "(previous live retired)" there sent the operator
     # looking for an entry that never existed (b-5.0, 2026-11-11).
@@ -144,7 +215,7 @@ if (( APPLY )); then
     log "registry: entry_id=$STAGED_ENTRY_ID -> live$retired_note"
     if [[ "$PHASE" != "a" && -n "$OTHER_STAGED" ]]; then
         for id in $OTHER_STAGED; do
-            if python3 "$REGISTRY_PY" transition --entry-id "$id" --to retired >/dev/null; then
+            if python3 "$REGISTRY_PY" transition --entry-id "$id" --to retired --expect-status staged >/dev/null; then
                 log "registry: entry_id=$id -> retired (superseded staged build)"
             else
                 log "WARN: could not retire superseded staged entry_id=$id"
@@ -153,5 +224,5 @@ if (( APPLY )); then
     fi
     log "reboot persistence comes from systemd/casket-mounts.service (casket-mounts.sh --apply)"
 else
-    echo "(dry-run; re-run with sudo ... --apply to remount + update registry)"
+    echo "(dry-run; write a plan with --plan-out FILE, then sudo ... --apply-plan FILE to remount + update registry)"
 fi

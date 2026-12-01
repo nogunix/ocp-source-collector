@@ -86,24 +86,89 @@ swap --phase a --unit 4.21
 { (( RC == 0 )) && has "never swapped: 2" && ! has "superseded:"; } && pass "phase a only names other staged patches" \
     || { bad "phase a only names other staged patches"; echo "$OUT" | sed 's/^/       /'; }
 
-echo "# --entry-id binds swap to the approved staged entry"
+echo "# plan manifests (--plan-out / --apply-plan)"
+PLAN="$TMP/swap-plan.json"
+swap --phase a --unit 4.21 --plan-out "$PLAN"
+{ (( RC == 0 )) && [[ -s "$PLAN" ]] && has "plan_id:" \
+  && [[ $(jq -r '.kind, .staged.entry_id, .mount_action, (.retire_entry_ids|length)' "$PLAN" | paste -sd' ') == "casket-swap 3 add 0" ]]; } \
+    && pass "dry-run --plan-out writes the full transition" \
+    || { bad "dry-run --plan-out writes the full transition"; echo "$OUT" | sed 's/^/       /'; cat "$PLAN" 2>/dev/null; }
+
+swap --phase a --unit 4.21 --apply
+{ (( RC != 0 )) && has "--apply needs a reviewed plan"; } && pass "bare --apply is refused" \
+    || { bad "bare --apply is refused"; echo "$OUT" | sed 's/^/       /'; }
 swap --phase a --unit 4.21 --entry-id 3
-{ (( RC == 0 )) && has "entry_id: 3"; } && pass "--entry-id matching latest staged succeeds" \
-    || { bad "--entry-id matching latest staged succeeds"; echo "$OUT" | sed 's/^/       /'; }
+{ (( RC != 0 )) && has "replaced by plan manifests"; } && pass "legacy --entry-id points at the plan workflow" \
+    || { bad "legacy --entry-id points at the plan workflow"; echo "$OUT" | sed 's/^/       /'; }
+swap --phase a --unit 4.21 --plan-out "$PLAN" --apply
+{ (( RC != 0 )) && has "--plan-out is for the dry-run"; } && pass "--plan-out with --apply is refused" \
+    || { bad "--plan-out with --apply is refused"; echo "$OUT" | sed 's/^/       /'; }
 
-swap --phase a --unit 4.21 --entry-id 2
-{ (( RC != 0 )) && has "staged entry_id changed"; } && pass "--entry-id mismatch aborts before mount" \
-    || { bad "--entry-id mismatch aborts before mount"; echo "$OUT" | sed 's/^/       /'; }
-has "mount -o loop" && bad "--entry-id mismatch aborts before mount step" || pass "--entry-id mismatch aborts before mount step"
+registry "$(entry 1 b 4.20 live   2026-09-01T00:00:00Z "$TMP/srv/b420")" \
+         "$(entry 2 b 4.20 staged 2026-09-10T00:00:00Z "$TMP/srv/b420")" \
+         "$(entry 3 b 4.20 staged 2026-09-20T00:00:00Z "$TMP/srv/b420")"
+swap --phase b --unit 4.20 --plan-out "$PLAN"
+[[ $(jq -c '.retire_entry_ids' "$PLAN") == "[1,2]" && $(jq -r '.live.entry_id' "$PLAN") == 1 ]] \
+    && pass "replace-in-place plan lists previous live + superseded staged for retirement" \
+    || { bad "replace-in-place plan lists previous live + superseded staged for retirement"; cat "$PLAN"; }
 
-TOKEN=$(awk '/^approval_token: /{print $2}' <<<"$(CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$SWAP" --phase a --unit 4.21)")
-swap --phase a --unit 4.21 --approval-token "$TOKEN"
-(( RC == 0 )) && pass "--approval-token matching latest staged succeeds" \
-    || { bad "--approval-token matching latest staged succeeds"; echo "$OUT" | sed 's/^/       /'; }
+# --apply-plan needs root (mount); run the rest only where we are root
+# (the CI container), with mount/umount/mountpoint stubbed on PATH.
+if [[ $EUID -eq 0 ]]; then
+    STUB="$TMP/stub"; mkdir -p "$STUB"
+    cat > "$STUB/mount" <<'SH'
+#!/bin/bash
+echo "${@: -1}" >> "$MOUNTED"
+SH
+    cat > "$STUB/umount" <<'SH'
+#!/bin/bash
+grep -vxF -- "${@: -1}" "$MOUNTED" > "$MOUNTED.tmp"; mv "$MOUNTED.tmp" "$MOUNTED"
+SH
+    cat > "$STUB/mountpoint" <<'SH'
+#!/bin/bash
+grep -qxF -- "${@: -1}" "$MOUNTED"
+SH
+    chmod +x "$STUB"/*
+    export MOUNTED="$TMP/mounted"; : > "$MOUNTED"
+    sswap() { OUT=$(PATH="$STUB:$PATH" CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$SWAP" "$@" 2>&1); RC=$?; }
+    status_of() { jq -r --argjson id "$1" '.artifacts[] | select(.entry_id==$id) | .status' "$TMP/state/registry.json"; }
 
-swap --phase a --unit 4.21 --approval-token deadbeef0000
-{ (( RC != 0 )) && has "staged approval_token changed"; } && pass "--approval-token mismatch aborts before mount" \
-    || { bad "--approval-token mismatch aborts before mount"; echo "$OUT" | sed 's/^/       /'; }
+    cp "$PLAN" "$TMP/tampered.json"
+    jq '.allow_older = true' "$PLAN" > "$TMP/tampered.json"
+    sswap --apply-plan "$TMP/tampered.json"
+    { (( RC != 0 )) && has "modified after it was written" && [[ $(status_of 3) == staged ]]; } \
+        && pass "hand-edited plan is rejected" || { bad "hand-edited plan is rejected"; echo "$OUT" | sed 's/^/       /'; }
+
+    # A newer build staged after the review must not be swapped in by the old plan.
+    REG_BEFORE=$(cat "$TMP/state/registry.json")
+    jq --arg art "$TMP/hdd/3.sqfs.xz" '.artifacts += [{"entry_id":4,"id":"b-4.20","phase":"b","unit":"4.20","status":"staged","built_at":"2026-09-30T00:00:00Z","artifact_path":$art,"mount_path":"'"$TMP/srv/b420"'","fingerprint":"f4","retired_at":null}]' \
+        <<<"$REG_BEFORE" > "$TMP/state/registry.json"
+    sswap --apply-plan "$PLAN"
+    { (( RC != 0 )) && has "refusing to apply a stale plan" && [[ ! -s "$MOUNTED" ]]; } \
+        && pass "stale plan (new staged build) aborts before mounting" \
+        || { bad "stale plan (new staged build) aborts before mounting"; echo "$OUT" | sed 's/^/       /'; }
+
+    # Same entry, artifact rebuilt in place -> mtime/size differ -> stale.
+    printf '%s\n' "$REG_BEFORE" > "$TMP/state/registry.json"
+    cp -p "$TMP/hdd/3.sqfs.xz" "$TMP/art3.bak"; echo rebuilt > "$TMP/hdd/3.sqfs.xz"
+    sswap --apply-plan "$PLAN"
+    { (( RC != 0 )) && has "refusing to apply a stale plan"; } \
+        && pass "artifact rewritten after review aborts" || { bad "artifact rewritten after review aborts"; echo "$OUT" | sed 's/^/       /'; }
+    cp -p "$TMP/art3.bak" "$TMP/hdd/3.sqfs.xz"
+
+    sswap --apply-plan "$PLAN"
+    { (( RC == 0 )) && grep -qxF "$TMP/srv/b420" "$MOUNTED" \
+      && [[ "$(status_of 1) $(status_of 2) $(status_of 3)" == "retired retired live" ]]; } \
+        && pass "matching plan mounts and applies exactly the planned transitions" \
+        || { bad "matching plan mounts and applies exactly the planned transitions"; echo "$OUT" | sed 's/^/       /'; }
+    [[ -e "$TMP/state/registry.json.lock" ]] && pass "apply ran under the registry lock file" || bad "apply ran under the registry lock file"
+
+    sswap --apply-plan "$PLAN"
+    { (( RC != 0 )) && has "no staged build"; } && pass "re-applying a consumed plan is refused" \
+        || { bad "re-applying a consumed plan is refused"; echo "$OUT" | sed 's/^/       /'; }
+else
+    echo "  skip --apply-plan tests (need root; run in the CI container)"
+fi
 
 if (( fail )); then
     printf '\n%d test(s) failed\n' "$fail"; exit 1

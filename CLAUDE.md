@@ -64,13 +64,14 @@ Stages are idempotent: each skips work whose output already exists. `--limit N` 
 See [docs/operations.md](docs/operations.md) for the full flow, auto-update cadence (3-week cycle), and mount management.
 For AI-assisted triage, recovery playbooks, and safe automation boundaries, follow [docs/ai-operations.md](docs/ai-operations.md).
 
-Target versions: `config/minors.txt` (a/b/b-operand), `config/phase-a-rpm-minors.txt`, `config/phase-b-operand-products.tsv`. Lifecycle: `state/registry.json` (managed via `scripts/registry.py`, never hand-edited).
+Target versions: `config/minors.txt` (a/b/b-operand), `config/phase-a-rpm-minors.txt`, `config/phase-b-operand-products.tsv`. Lifecycle: `state/registry.json` (managed via `scripts/registry.py`, never hand-edited; it locks its own writes and never reuses an `entry_id`). Swap and cleanup apply only reviewed plan files (`--plan-out` → `--apply-plan`, helpers in `scripts/lib-plan.sh`).
 
 ```bash
 ./scripts/casket-check.sh --phase all          # read-only freshness check
 ./scripts/casket-build.sh --phase a --unit 4.20 --apply  # build + register staged
-sudo ./scripts/casket-swap.sh --phase a --unit 4.20 --apply  # remount + registry live
-./scripts/casket-cleanup.sh --apply            # delete retired artifacts
+./scripts/casket-swap.sh --phase a --unit 4.20 --plan-out /tmp/swap.json  # dry-run + reviewed plan
+sudo ./scripts/casket-swap.sh --apply-plan /tmp/swap.json                # remount + registry live
+./scripts/casket-cleanup.sh --plan-out /tmp/cleanup.json && ./scripts/casket-cleanup.sh --apply-plan /tmp/cleanup.json  # delete retired artifacts
 ```
 
 See [operational pitfalls: build and storage](docs/operational-pitfalls.md#build-and-storage) for ENOSPC, artifact naming, stage reclaim, thin-casket detection, and freshness-check gotchas.
