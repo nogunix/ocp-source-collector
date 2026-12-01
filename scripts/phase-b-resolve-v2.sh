@@ -24,7 +24,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 source "$SCRIPT_DIR/lib.sh"
 # shellcheck source=lib-resolve.sh
-source "$SCRIPT_DIR/lib-resolve.sh"   # normalize_github, candidate_source_urls
+source "$SCRIPT_DIR/lib-resolve.sh"   # candidate_source_urls
 
 JOBS=6; LIMIT=""; DRY=0
 VERSION=""; ARCH="x86_64"

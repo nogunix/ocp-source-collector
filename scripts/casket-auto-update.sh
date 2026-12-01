@@ -36,8 +36,10 @@
 #   otherwise                      -> build + register staged
 #
 # Enabled phases come from config/auto-update-phases.txt (one per line).
-# a-rpm is intentionally not automatable: the SRPM collection needs a
-# subscribed RHEL 9 VM and an interactive login (docs/pipeline.md).
+# a-rpm is intentionally not automatable: collection (phase-a-rpm-collect.sh,
+# container-based, entitled via ~/.config/casket/rhsm.env) writes a dated
+# srpms-<date>/ that a human merges with the other SRPM streams -- see
+# docs/a-rpm-collection.md.
 #
 # Output: journald via stdout (systemd captures it) + a one-line-per-unit
 # summary in state/auto-update.status for quick "what's pending" checks.
@@ -185,11 +187,11 @@ while IFS= read -r phase; do
                 process_unit "$phase" "$minor" "$(fetch_catalog_digest "$minor")"
             done < <(read_units "$CONFIG_DIR/minors.txt") ;;
         a-rpm)
-            # Check-only: never auto-build (needs the subscribed VM).
+            # Check-only: never auto-build (collect + merge are manual steps).
             current=$(phase_a_rpm_fingerprint)
             live=$(registry_fp a-rpm all live)
             if [[ -n "$current" && "$current" != "$live" ]]; then
-                note a-rpm all manual-needed "run the A-rpm pipeline by hand (docs/pipeline.md)"
+                note a-rpm all manual-needed "run the A-rpm pipeline by hand (docs/a-rpm-collection.md)"
             else
                 note a-rpm all fresh "live=${live:-<none>}"
             fi ;;

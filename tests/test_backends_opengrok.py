@@ -50,52 +50,6 @@ class TestOpengrokUp:
         assert be.opengrok_up() is False
 
 
-# ============================================================ opengrok_projects
-class TestOpengrokProjects:
-    @patch("urllib.request.urlopen")
-    def test_list_of_strings(self, mock_urlopen):
-        body = json.dumps(["proj-a", "proj-b"]).encode()
-        mock_resp = MagicMock()
-        mock_resp.__enter__ = MagicMock(return_value=MagicMock(
-            read=MagicMock(return_value=body)))
-        mock_resp.__exit__ = MagicMock(return_value=False)
-        ctx = MagicMock()
-        ctx.read.return_value = body
-        mock_resp.__enter__.return_value = ctx
-
-        import io
-        mock_urlopen.return_value = MagicMock(
-            __enter__=MagicMock(return_value=io.BytesIO(body)),
-            __exit__=MagicMock(return_value=False))
-        result = be.opengrok_projects()
-        assert result == ["proj-a", "proj-b"]
-
-    @patch("urllib.request.urlopen")
-    def test_list_of_objects(self, mock_urlopen):
-        import io
-        body = json.dumps([{"name": "proj-x"}, {"name": "proj-y"}]).encode()
-        mock_urlopen.return_value = MagicMock(
-            __enter__=MagicMock(return_value=io.BytesIO(body)),
-            __exit__=MagicMock(return_value=False))
-        result = be.opengrok_projects()
-        assert result == ["proj-x", "proj-y"]
-
-    @patch("urllib.request.urlopen")
-    def test_exception_returns_empty(self, mock_urlopen):
-        mock_urlopen.side_effect = ConnectionError("down")
-        assert be.opengrok_projects() == []
-
-    @patch("urllib.request.urlopen")
-    def test_empty_names_filtered(self, mock_urlopen):
-        import io
-        body = json.dumps(["", "proj-a", {"name": ""}, {"name": "proj-b"}]).encode()
-        mock_urlopen.return_value = MagicMock(
-            __enter__=MagicMock(return_value=io.BytesIO(body)),
-            __exit__=MagicMock(return_value=False))
-        result = be.opengrok_projects()
-        assert result == ["proj-a", "proj-b"]
-
-
 # ============================================================ opengrok_search
 class TestOpengrokSearch:
     @patch("urllib.request.urlopen")

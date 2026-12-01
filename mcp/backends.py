@@ -438,19 +438,6 @@ def opengrok_up(timeout: float = 3.0) -> bool:
         return False
 
 
-def opengrok_projects(timeout: float = 5.0) -> list[str]:
-    try:
-        with urllib.request.urlopen(OPENGROK_URL + "/api/v1/projects", timeout=timeout) as r:
-            data = json.load(r)
-    except Exception:
-        return []
-    # API may return a list of names or a list of project objects
-    out = []
-    for p in data if isinstance(data, list) else []:
-        out.append(p if isinstance(p, str) else p.get("name", ""))
-    return [p for p in out if p]
-
-
 def opengrok_search(mode: str, query: str, projects: str | None = None,
                     max_results: int = 50, timeout: float = 20.0) -> dict:
     """mode: def | symbol | full | path. Returns {backend, count, results:[{path,
@@ -824,12 +811,10 @@ def permalink(path: str, line: int = 0) -> dict:
 
     # 2. Find the unit (for b-operand: product subdir)
     unit_dir: str | None = None
-    unit_label = ""
-    for label, udir in _index_units(mount):
+    for _label, udir in _index_units(mount):
         prefix = udir[len(mount.path):].lstrip("/")
         if not prefix or rel_to_mount.startswith(prefix + "/") or rel_to_mount == prefix:
             unit_dir = udir
-            unit_label = label
             break
     if not unit_dir:
         return {"error": f"no INDEX.tsv found for mount {mount.name}"}

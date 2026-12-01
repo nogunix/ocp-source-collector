@@ -175,6 +175,39 @@ The operand cache prunes entries unused for
 - leftover `ocp<VER>/` work dirs whose patch is already registered staged or
   live — disposable once the `.sqfs.xz` exists.
 
+## Rolling a dependency-layer change out to built caskets
+
+A change to `deps/` / `meta/DEPS.tsv` / `meta/sbom.cdx.json` (e.g. #32: the
+CycloneDX SBOM and the `status=vendored` rows) reaches live caskets only when
+each is rebuilt or repacked. Repacking avoids re-fetching component sources:
+
+```bash
+# 1. repack every mounted casket (overlay + collect-deps + mksquashfs);
+#    writes <out>/casket-<DATE>-<suffix>.sqfs.xz, one log per mount
+./scripts/repackage-fleet-deps.sh --dry-run                      # list targets
+./scripts/repackage-fleet-deps.sh --date 20261201 [--only GLOB]  # build
+
+# 2. registry-tracked caskets (a / b / b-operand): register each repack as
+#    staged with the live entry's fingerprint (the component content is
+#    identical -- only the dependency layer changed), then swap it with a
+#    reviewed plan like any other build
+python3 scripts/registry.py get --phase b --unit 4.20 --status live   # fingerprint, mount_path
+python3 scripts/registry.py add --phase b --unit 4.20 --fingerprint <live fp> \
+    --artifact-path /mnt/hdd/casket-ocp/casket-20261201-ocp4.20-operators.sqfs.xz \
+    --mount-path <live mount_path>
+./scripts/casket-swap.sh --phase b --unit 4.20 --plan-out /tmp/swap.json
+sudo ./scripts/casket-swap.sh --apply-plan /tmp/swap.json
+
+# 3. static-mounts.tsv caskets (certified / community catalogs): point the row
+#    at the new artifact, then reconcile
+sudo ./scripts/casket-mounts.sh --apply
+```
+
+a-rpm caskets carry no lockfiles and are not repacked. The retired artifacts
+are removed later by `casket-cleanup.sh` as usual. (The one-shot
+`swap-deps-fleet.sh` used for the 2026-07 rollout promoted entries to live
+without a plan file and was removed in favour of step 2.)
+
 ## Mount management (since 2026-07-11, fstab-less)
 
 Casket mounts are no longer written to fstab (removed after it grew to 50+ lines; all casket lines were removed at the time of `/etc/fstab.bak-20260711-pre-reconciler`). The single sources of truth are:

@@ -96,13 +96,6 @@ eq "exact sha is candidate #1" \
   "$(candidate_source_urls https://github.com/migtools/mig-operator 1d63ee93 1.8.15 4.18 | head -1)" \
   "https://github.com/migtools/mig-operator/archive/1d63ee93.tar.gz"
 
-echo "# normalize_github"
-eq "scp-style"      "$(normalize_github 'git@github.com:openshift/foo.git')" "https://github.com/openshift/foo"
-eq "bare host"      "$(normalize_github 'github.com/a/b')"                   "https://github.com/a/b"
-eq "/tree/ stripped" "$(normalize_github 'https://github.com/a/b/tree/main')" "https://github.com/a/b"
-eq "non-github ->''" "$(normalize_github 'https://www.redhat.com/x')"        ""
-eq "empty ->''"     "$(normalize_github '')"                                 ""
-
 echo "# exact-commit provenance — a branch-name vcs-ref is never exact"
 S=2d8faa383b34bd0c120bad4d23fc85a2b63fea47
 B=https://github.com/o/r/archive
