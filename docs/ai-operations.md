@@ -1,50 +1,50 @@
-# AI エージェント向け運用フロー（Runbook）
+# AI Agent Operations Runbook
 
-このドキュメントは、利用者が AI エージェント（Claude Code / Antigravity 等）を使って `ocp-source-collector` および OpenGrok を日常運用・障害復旧するための標準フローです。
-スクリプトの詳細は [docs/operations.md](operations.md)、過去のトラブル事例・落とし穴は [docs/operational-pitfalls.md](operational-pitfalls.md)、現在の残作業は [handover.md](../handover.md) を参照してください。
+This document defines the standard workflow for operating, triaging, and recovering `ocp-source-collector` and OpenGrok using an AI agent (Claude Code, Antigravity, etc.).
+For script details, see [docs/operations.md](operations.md). For past incidents and pitfalls, see [docs/operational-pitfalls.md](operational-pitfalls.md). For currently pending work, see [handover.md](../handover.md).
 
 ---
 
-## 1. 安全境界（AI の自律実行ルール）
+## 1. Safety Boundaries (Autonomous Execution Rules)
 
-| 操作区分 | 例 | AI の扱い |
+| Category | Examples | AI Policy |
 |---|---|---|
-| **Read-only（確認・調査）** | `casket-check.sh`, `registry.py list`, `casket-swap.sh` (dry-run), `casket-cleanup.sh` (dry-run), `systemctl` / `journalctl`, `podman ps` / `logs`, `curl http://localhost:8080/` | **自律実行可**（事前確認不要） |
-| **Non-destructive build（staged 作成）** | `casket-build.sh --phase ... --unit ... --apply`, `casket-auto-update.sh --apply` | **指示があれば実行可**。ただし実行前に auto-update が稼働中でないこと（`systemctl --user is-active casket-auto-update.service casket-auto-update-operand.service` / `lslocks` で `state/auto-update.lock` が保持されていないこと）とディスク空き容量（`/` と `/mnt/hdd`）を確認する |
-| **本番反映・削除（要ゲート）** | `sudo ./scripts/casket-swap.sh ... --apply`, `./scripts/casket-cleanup.sh --apply`, `opengrok/scripts/stage-sources.sh --prune-index`, `opengrok/scripts/run-opengrok.sh`, `phase-a-rpm/` 作業物や VM の削除 | **原則 dry-run 結果を提示してユーザー確認後に実行**（ユーザーが明示的に「残りの作業進めて」等と委任した場合、または `sudo` パスワード入力が必要な場合はその旨を明示する） |
+| **Read-only (Inspection & Triage)** | `casket-check.sh`, `registry.py list`, `casket-swap.sh` (dry-run), `casket-cleanup.sh` (dry-run), `systemctl` / `journalctl`, `podman ps` / `logs`, `curl http://localhost:8080/` | **Autonomous** (no prior approval needed) |
+| **Non-destructive build (Create `staged` artifacts)** | `casket-build.sh --phase ... --unit ... --apply`, `casket-auto-update.sh --apply` | **Executable on request**. Before running, verify no auto-update is active (`systemctl --user is-active casket-auto-update.service casket-auto-update-operand.service` / `lslocks` showing `state/auto-update.lock` is not held) and check free disk space on `/` and `/mnt/hdd` |
+| **Production swaps & deletions (Gated)** | `sudo ./scripts/casket-swap.sh ... --apply`, `./scripts/casket-cleanup.sh --apply`, `opengrok/scripts/stage-sources.sh [--prune-index]`, `opengrok/scripts/run-opengrok.sh`, deleting `phase-a-rpm/` workdirs or VMs | **Present dry-run output and get user confirmation first** (except when explicitly delegated; `stage-sources.sh --prune-index` always requires separate approval after showing the orphan list; prompt the user if `sudo` requires a password) |
 
-> **禁止事項**: `state/registry.json` を手で直接編集しない（必ず `scripts/registry.py` / `casket-*.sh` 経由）。
+> **Prohibited**: Never hand-edit `state/registry.json` (always use `scripts/registry.py` or `casket-*.sh`).
 
 ---
 
-## 2. 全体点検フロー（Triage）
+## 2. Full Triage Workflow
 
-ユーザーから「状況確認して」「OpenGrok確認して」「定期メンテ状況を見て」と依頼されたら、以下の順で確認する。
+When asked to check status, verify OpenGrok, or inspect regular maintenance, run checks in this order:
 
-### Step 1: 残作業・自動更新の状態確認
-1. [handover.md](../handover.md) を読み、期日付きタスクや既知の未完了作業を把握する。
-2. auto-update の状態ファイルと実行時刻を確認する:
+### Step 1: Pending Tasks & Auto-Update State
+1. Read [handover.md](../handover.md) to identify scheduled tasks and known pending items.
+2. Check auto-update status files and timestamps:
    ```bash
    ls -la state/auto-update*.last-run state/auto-update*.status
    cat state/auto-update.status
    cat state/auto-update-operand.status
    ```
-   - `auto-update*.last-run` の mtime は「直近で**完走した** `--apply` 実行の開始時刻」。途中終了（SIGTERM / タイムアウト）時は更新されない。
-3. journald で直近の失敗（`BUILD-FAILED`, `SIGTERM`, `exit-code`）を確認する:
+   - `auto-update*.last-run` mtime records the start time of the last **completed** `--apply` run. It is not updated if the run was killed (`SIGTERM` / timeout).
+3. Check journald for recent failures (`BUILD-FAILED`, `SIGTERM`, `exit-code`):
    ```bash
    journalctl --user -u casket-auto-update.service -u casket-auto-update-operand.service --since "7 days ago" --no-pager | tail -n 100
    ```
 
-### Step 2: registry・ディスク・cleanup 対象確認
+### Step 2: Registry, Disk Space, and Cleanup Candidates
 ```bash
 df -h / /mnt/hdd/casket-ocp
 python3 scripts/registry.py list --status staged
 ./scripts/casket-cleanup.sh        # dry-run
 ```
-- `staged` が溜まっていれば swap 待ち一覧として整理する。
-- `casket-cleanup.sh` に出力があれば、削除対象件数と合計サイズ（`--apply` 未実行であること）を報告する。
+- List any `staged` entries awaiting swap.
+- Report any `casket-cleanup.sh` candidates (count and total size, noting `--apply` has not been run yet).
 
-### Step 3: OpenGrok・マウント状態確認
+### Step 3: OpenGrok & Mount Health
 ```bash
 systemctl status casket-mounts.service --no-pager
 systemctl --user status opengrok.service --no-pager
@@ -52,75 +52,75 @@ podman ps -a
 podman logs --tail 30 casket-ocp-grok
 curl -s -L -o /dev/null -w "http_code=%{http_code}\n" http://localhost:8080/
 ```
-- `opengrok.service` は `casket-mounts.service` と IPv4 デフォルトルートを `ExecStartPre` で待ってから `casket-ocp-grok` を起動する。
-- `http://localhost:8080/` が `200` を返し、`podman logs` で `Indexer finished with success` / `Waiting for reindex to be triggered` になっていれば正常。
-- REST API (`/api/v1/...`) は認証有効のため未認証 `curl` は `401 Unauthorized` になる（正常挙動）。
+- `opengrok.service` waits for `casket-mounts.service` and an IPv4 default route in `ExecStartPre` before starting `casket-ocp-grok`.
+- Healthy state: `http://localhost:8080/` returns `200`, and `podman logs` shows `Indexer finished with success` / `Waiting for reindex to be triggered`.
+- REST API (`/api/v1/...`) has authentication enabled, so unauthenticated `curl` returns `401 Unauthorized` (expected).
 
 ---
 
-## 3. 障害リカバリ・定型作業 Playbook
+## 3. Recovery & Maintenance Playbooks
 
-### Playbook A: `b/<minor>` が `BUILD-FAILED` になった場合
-1. **原因箇所の特定**:
-   `journalctl --user -u casket-auto-update.service` で対象 minor のログ前後を確認する。
-2. **`staging git/ (extracted)` 付近で落ちる場合（`tar` / `gzip` エラー等）**:
-   - `phase-b/<minor>/20-git/*.tar.gz` を全数テストして破損アーカイブを特定する:
+### Playbook A: `b/<minor>` Fails with `BUILD-FAILED`
+1. **Locate the failing step**:
+   Inspect `journalctl --user -u casket-auto-update.service` around the failed minor.
+2. **If failing during `staging git/ (extracted)` (e.g., `tar` / `gzip` errors)**:
+   - Test all tarballs in `phase-b/<minor>/20-git/*.tar.gz` to find the corrupted archive:
      ```bash
      for f in phase-b/<minor>/20-git/*.tar.gz; do
        tar -tzf "$f" >/dev/null 2>&1 || echo "FAIL: $f"
      done
      ```
-   - `gzip: stdin: decompression OK, trailing garbage ignored` の場合、他 minor の `phase-b/*/20-git/` に同一ハッシュ・正常サイズのアーカイブがあれば `cmp -n` で一致確認の上コピーして修復する（無ければ破損ファイルを削除して `phase-b-fetch-source.sh` / `phase-b-resolve-v2.sh` で再取得）。
-3. **再ビルド・staged 登録**:
+   - For `gzip: stdin: decompression OK, trailing garbage ignored`, check if another minor under `phase-b/*/20-git/` has the exact same clean archive (verify with `cmp -n` before copying). Otherwise delete the corrupted tarball and re-fetch via `phase-b-fetch-source.sh` / `phase-b-resolve-v2.sh`.
+3. **Rebuild and stage**:
    ```bash
    ./scripts/casket-build.sh --phase b --unit <minor> --apply
    ```
 
-### Playbook B: `casket-auto-update-operand.service` が途中中断した場合
-`b-operand` は 1 minor あたり 5〜8 時間超かかるため、ホスト再起動や `SIGTERM` で途中中断することがある。
-1. `state/auto-update-operand.last-run` が前回（18日以上前）のまま更新されていないことを確認する。
-2. `a` / `b` の自動更新・手動ビルドと競合しないこと（`systemctl --user is-active casket-auto-update.service casket-auto-update-operand.service` および `lslocks` で `state/auto-update.lock` が保持されていないこと。※ `state/auto-update.lock` は `flock` 用ファイルのため未実行時もファイル自体は残る）を確認する。
-3. 再開する（既に `staged` 済みの minor は「現在の catalog digest が staged fingerprint と一致する場合のみ」スキップされ、未完了 minor や更新があった minor のみビルドされる）:
+### Playbook B: `casket-auto-update-operand.service` Was Interrupted
+Because `b-operand` takes 5-8+ hours per minor, a host reboot or `SIGTERM` can interrupt it mid-run.
+1. Confirm `state/auto-update-operand.last-run` still holds the previous timestamp (>18 days old).
+2. Confirm no `a` / `b` auto-update or manual build is running (`systemctl --user is-active casket-auto-update.service casket-auto-update-operand.service`, and check via `lslocks` that `state/auto-update.lock` is not held; note that the lock file itself persists on disk even when idle).
+3. Resume the service (`staged` minors are skipped **only when** the current catalog digest matches the staged fingerprint; unfinished minors or minors whose digest has changed are built):
    ```bash
    systemctl --user start casket-auto-update-operand.service
-   # 進捗監視:
+   # Follow progress:
    journalctl --user -u casket-auto-update-operand.service -f
    ```
 
-### Playbook C: `staged` 済み成果物の本番反映（swap）
-1. `python3 scripts/registry.py list --status staged` で対象を確認する。
-2. まず dry-run で内容と鮮度ガード（`--allow-older` 要否）を確認する:
+### Playbook C: Promote `staged` Caskets to `live` (`casket-swap.sh`)
+1. Check targets with `python3 scripts/registry.py list --status staged`.
+2. Run dry-run first to verify mount changes and staleness guard (`--allow-older`):
    ```bash
    ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit>
    ```
-3. 問題なければ `sudo` で本番反映する（`sudo` がパスワード要求する場合はユーザーに案内する。途中で失敗した場合はマウント実体と `registry.json` の整合、および再実行対象が承認済みの `entry_id` / artifact であることを確認してから再実行する）:
+3. Apply with `sudo` (prompt the user if `sudo` asks for a password; if a partial swap fails mid-way, reconcile the actual mount against `registry.json` and confirm the retry still targets the approved `entry_id` / artifact before re-running):
    ```bash
    sudo ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit> --apply
    ```
-4. **OpenGrok への反映・孤立 index 整理（段階的ゲート）**:
-   `stage-sources.sh` は preview モードが無く、実行すると共有の `/srv/opengrok-src` ツリー全体を再構築する。手順を 2 段階に分けて実行する：
-   1. まず期待するマウントがすべて揃っていること（`systemctl status casket-mounts.service` 等）を確認し、ユーザー承認の上で **`--prune-index` なし** でステージングを実行する：
+4. **OpenGrok staging & orphan index pruning (two-step gate)**:
+   `stage-sources.sh` has no preview mode and rebuilds the entire shared `/srv/opengrok-src` tree. Run it in two gated steps:
+   1. First verify all expected mounts are present (`systemctl status casket-mounts.service`, etc.) and, after user approval, run staging **without** `--prune-index`:
       ```bash
       ./opengrok/scripts/stage-sources.sh
       ```
-   2. 出力された孤立（orphan）index / xref 一覧をユーザーへ提示し、**別途承認を得てから** `--prune-index` を実行する：
+   2. Present the reported orphan index / xref list to the user and obtain **separate approval** before running `--prune-index`:
       ```bash
       ./opengrok/scripts/stage-sources.sh --prune-index
       ```
-   3. **コンテナ再作成 / 再インデックス**: Phase A のパッチ追加などで `/srv/sources-*` のマウント構成が変わった場合、通常の `restart` では新しい bind mount がコンテナに反映されない。必ず `run-opengrok.sh` でコンテナを再作成し、新マウント先のソースがインデックス・閲覧できることを確認する：
+   3. **Container recreation / reindex**: When a Phase A patch changes `/srv/sources-*` mounts, a plain container restart does not apply new bind mounts. Recreate the container with `run-opengrok.sh` and verify that indexing and browsing can access the newly mounted source:
       ```bash
       ./opengrok/scripts/run-opengrok.sh
       ```
 
-### Playbook D: retired 成果物の整理（cleanup）
-1. dry-run で 14 日経過済みの削除対象一覧を確認する:
+### Playbook D: Clean Up Retired Artifacts (`casket-cleanup.sh`)
+1. Run dry-run to review retired entries past the 14-day retention window:
    ```bash
    ./scripts/casket-cleanup.sh
    ```
-2. ユーザー承認後（または委任時）に実行する:
+2. After approval (or when delegated), run with `--apply`:
    ```bash
    ./scripts/casket-cleanup.sh --apply
    ```
 
-### Playbook E: 作業完了後の `handover.md` 更新
-- 完了した項目（期日付き確認、retired 削除、障害復旧など）は [handover.md](../handover.md) から削除または最新化し、未完了項目のみを残す。
+### Playbook E: Post-Work `handover.md` Update
+- Remove completed items (scheduled checks, retired artifact cleanup, incident recovery) from [handover.md](../handover.md) so only pending work remains.
