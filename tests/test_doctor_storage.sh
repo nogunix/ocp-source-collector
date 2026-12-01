@@ -57,6 +57,7 @@ printf '' > "$T/build.env"
 echo '[]' > "$W/state/registry.json"   # registry must be readable for the workdir check
 out="$(CASKET_WORK="$W" REGISTRY_PY="$T/registry.py" CASKET_BUILD_ENV="$T/build.env" \
        CASKET_DEP_STORE="$W/dep-store" CASKET_GIT_STORE= CASKET_SRPM_DIR="$W/none" \
+       CASKET_OPERAND_CACHE="$W/operand-cache" \
        bash "$DOCTOR" --build 2>/dev/null)"
 if grep -q "leftover check skipped: a build is running" <<<"$out"; then
     echo "  skip leftover assertions (a real build is running on this host)"
@@ -67,6 +68,8 @@ fi
 check "doctor: store on work fs warned" \
     'grep -q "WARN  CASKET_DEP_STORE=$W/dep-store is on the same filesystem as CASKET_WORK" <<<"$out"'
 check "doctor: unset CASKET_GIT_STORE warned" 'grep -q "WARN  CASKET_GIT_STORE unset" <<<"$out"'
+check "doctor: operand cache on work fs is ok (hardlinked)" \
+    'grep -q "OK    CASKET_OPERAND_CACHE=$W/operand-cache on .* (hardlinked into stages)" <<<"$out"'
 check "doctor: absent SRPM dir not checked"   '! grep -q "CASKET_SRPM_DIR" <<<"$out"'
 
 echo

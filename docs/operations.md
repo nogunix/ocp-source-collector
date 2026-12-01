@@ -150,14 +150,17 @@ stored. Every download, store or not, lands in a temp file, is verified
 (`gzip -t` + `tar -t`) and only then renamed into place; a pre-existing
 archive that fails the check is deleted and re-fetched (issue #20).
 
-Any further persistent cache (e.g. a per-product b-operand stage cache)
-follows the same rule: a `CASKET_*` knob in `lib.sh`, bulk storage by default
-in `build.env`, hardlink into the stage when on the same filesystem.
+Any further persistent cache follows the same rule: a `CASKET_*` knob in
+`lib.sh`, bulk storage by default in `build.env`, hardlink into the stage when
+on the same filesystem.
 
-`CASKET_SUBMODULE_STORE` is the one cache that deliberately shares the
-stage's filesystem: staging from it is store→stage hardlinks, and across
-filesystems those degrade to full copies
+`CASKET_SUBMODULE_STORE` and `CASKET_OPERAND_CACHE` (per-product b-operand
+stage cache, issue #19) are the two caches that deliberately share the
+stage's filesystem: staging from them is cache→stage hardlinks, and across
+filesystems those degrade to full copies on every hit
 ([operational-pitfalls.md](operational-pitfalls.md#cross-filesystem-hardlink-trap-casket_dep_store)).
+The operand cache prunes entries unused for
+`CASKET_OPERAND_CACHE_MAX_AGE_DAYS` (default 45) after each b-operand build.
 
 `./scripts/casket-doctor.sh --build` checks the boundary (WARN only):
 

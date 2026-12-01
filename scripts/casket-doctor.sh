@@ -164,6 +164,16 @@ if [[ "$MODE" == "build" ]]; then
     # deliberate (operational-pitfalls.md "Cross-filesystem hardlink trap").
     [[ -n "${CASKET_SUBMODULE_STORE:-}" ]] \
         && ok "CASKET_SUBMODULE_STORE=$CASKET_SUBMODULE_STORE on $(fs_mount_of "$CASKET_SUBMODULE_STORE") (hardlinked into stages)"
+    # Same for the per-product b-operand cache (lib-operand-cache.sh): a hit is
+    # a hardlink restore into 50-out/stage, a full copy across filesystems.
+    if [[ -n "${CASKET_OPERAND_CACHE:-}" ]]; then
+        ofs="$(fs_mount_of "$CASKET_OPERAND_CACHE")"
+        if [[ -n "$ofs" && "$ofs" != "$work_fs" ]]; then
+            warn "CASKET_OPERAND_CACHE=$CASKET_OPERAND_CACHE is on $ofs, not the work fs ($work_fs): every cache hit is a full copy"
+        else
+            ok "CASKET_OPERAND_CACHE=$CASKET_OPERAND_CACHE on ${ofs:-?} (hardlinked into stages)"
+        fi
+    fi
 
     # Leftover intermediates. A running build owns its stage, so say nothing then.
     if pgrep -f 'casket-build.sh|collect-deps.py|mksquashfs' >/dev/null 2>&1; then
