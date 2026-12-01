@@ -468,17 +468,20 @@ EOF
   done
   log "orphaned index/xref pruned"
 else
+  has_comma=0
   while IFS= read -r d; do
     [ -n "$d" ] || continue
     case "$(basename "$d")" in
-      *,*) echo "ERROR: orphan basename contains comma: $(basename "$d")" >&2; exit 1 ;;
+      *,*) has_comma=1 ;;
     esac
   done <<EOF
 $orphans
 EOF
-  actual_norm=$(printf '%s' "$orphans" | while IFS= read -r d; do [ -n "$d" ] && basename "$d"; done | sort -u | paste -sd,)
   log "orphaned index/xref (no longer staged) — re-run with --prune-index to delete:"
-  log "orphan projects: $actual_norm"
+  if [ "$has_comma" -eq 0 ]; then
+    actual_norm=$(printf '%s' "$orphans" | while IFS= read -r d; do [ -n "$d" ] && basename "$d"; done | sort -u | paste -sd,)
+    log "orphan projects: $actual_norm"
+  fi
   printf '%s' "$orphans" | while IFS= read -r d; do
     [ -n "$d" ] || continue
     log "  $d ($(du -sh "$d" 2>/dev/null | cut -f1))"

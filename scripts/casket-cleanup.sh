@@ -21,7 +21,14 @@ while (( $# )); do
         *) die "unknown arg: $1" ;;
     esac
 done
-require_cmd python3 jq date du sort paste tr sha256sum
+require_cmd python3 jq date du sort paste tr sha256sum flock
+
+if (( APPLY )); then
+    LOCK_FILE="$CASKET_WORK/state/auto-update.lock"
+    mkdir -p "$(dirname "$LOCK_FILE")"
+    exec 8>"$LOCK_FILE"
+    flock -n 8 || die "another build or auto-update holds $LOCK_FILE; exiting"
+fi
 
 CUTOFF=$(date -u -d "-${DAYS} days" +%Y-%m-%dT%H:%M:%SZ)
 log "retention: $DAYS days (cutoff $CUTOFF)"
