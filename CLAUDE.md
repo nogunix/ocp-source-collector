@@ -62,6 +62,7 @@ Stages are idempotent: each skips work whose output already exists. `--limit N` 
 ## Release maintenance (check / build / swap / cleanup)
 
 See [docs/operations.md](docs/operations.md) for the full flow, auto-update cadence (3-week cycle), and mount management.
+For AI-assisted triage, recovery playbooks, and safe automation boundaries, follow [docs/ai-operations.md](docs/ai-operations.md).
 
 Target versions: `config/minors.txt` (a/b/b-operand), `config/phase-a-rpm-minors.txt`, `config/phase-b-operand-products.tsv`. Lifecycle: `state/registry.json` (managed via `scripts/registry.py`, never hand-edited).
 
