@@ -21,9 +21,9 @@ export CASKET_OUT
 # which supports both. RHEL 9+ kernels mount erofs natively.
 : "${CASKET_FORMAT:=sqfs}"
 # Per-product b-operand stage cache keyed by head bundle digest
-# (scripts/lib-operand-cache.sh). Empty = off: every product is rebuilt on each
-# catalog digest change, as before. Usually set in ~/.config/casket/build.env.
-: "${CASKET_OPERAND_CACHE:=}"
+# (scripts/lib-operand-cache.sh). Unset/empty = off: every product is rebuilt on
+# each catalog digest change, as before. Usually set in ~/.config/casket/build.env.
+#
 # Storage tiers (docs/operations.md "Storage tiers"). Fast storage holds only
 # the OpenGrok index/xrefs and the active single-unit stage/; persistent caches
 # belong on bulk storage through the CASKET_*_STORE knobs below, normally set
@@ -33,9 +33,17 @@ export CASKET_OUT
 #                     per-minor 10-git/ / 20-git/ downloads its own copy.
 #   CASKET_SRPM_DIR   merged SRPM corpus phase-a-rpm-package.sh extracts from.
 #                     Read-only input, so it can live on bulk storage.
-: "${CASKET_GIT_STORE:=}"
-: "${CASKET_SRPM_DIR:=${CASKET_WORK}/phase-a-rpm/srpms}"
-export CASKET_GIT_STORE CASKET_SRPM_DIR
+# Do NOT pre-set CASKET_OPERAND_CACHE or CASKET_GIT_STORE to "": load_build_env
+# skips variables that are already set in the environment (${!key+x}), so
+# pre-setting them here silently ignored build.env. Track whether CASKET_SRPM_DIR
+# came from the default below so build.env can still override the default while
+# an explicitly exported caller value still wins.
+_CASKET_SRPM_DIR_DEFAULTED=0
+if [[ -z "${CASKET_SRPM_DIR+x}" ]]; then
+    CASKET_SRPM_DIR="${CASKET_WORK}/phase-a-rpm/srpms"
+    _CASKET_SRPM_DIR_DEFAULTED=1
+fi
+export CASKET_SRPM_DIR
 
 log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die()  { log "ERROR: $*"; exit 1; }
@@ -72,7 +80,12 @@ load_build_env() {
         [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
         key="${BASH_REMATCH[1]}" val="${BASH_REMATCH[2]}"
         [[ "$val" =~ ^\"(.*)\"$ || "$val" =~ ^\'(.*)\'$ ]] && val="${BASH_REMATCH[1]}"
-        [[ -n "${!key+x}" ]] || export "$key=$val"
+        if [[ "$key" == "CASKET_SRPM_DIR" && "${_CASKET_SRPM_DIR_DEFAULTED:-0}" == "1" ]]; then
+            export CASKET_SRPM_DIR="$val"
+            _CASKET_SRPM_DIR_DEFAULTED=0
+        elif [[ -z "${!key+x}" ]]; then
+            export "$key=$val"
+        fi
     done < "$f"
 }
 
