@@ -25,13 +25,17 @@ a = latest patch string from the stable channel / b and b-operand = manifest dig
 ./scripts/casket-build.sh --phase a --unit 4.20 --apply      # execute + register as staged
 
 # 3. Deploy to production (fstab is not used — mounts are registry-driven since 2026-07-11)
-./scripts/casket-swap.sh --phase a --unit 4.20                # dry-run (shows what would change)
-sudo ./scripts/casket-swap.sh --phase a --unit 4.20 --apply    # remount in-place + mark as live in registry
+./scripts/casket-swap.sh --phase a --unit 4.20 --plan-out /tmp/swap.json  # dry-run + write the reviewed plan
+sudo ./scripts/casket-swap.sh --apply-plan /tmp/swap.json               # remount in-place + mark as live in registry
 
 # 4. Clean up old artifacts (only retired artifacts older than 14 days, dry-run by default)
-./scripts/casket-cleanup.sh
-./scripts/casket-cleanup.sh --apply
+./scripts/casket-cleanup.sh --plan-out /tmp/cleanup.json   # dry-run + write the deletion set
+./scripts/casket-cleanup.sh --apply-plan /tmp/cleanup.json # delete exactly that set
 ```
+
+**Plan manifests** (since 2026-12): `casket-swap.sh` and `casket-cleanup.sh` apply only a reviewed plan file. The dry-run's `--plan-out FILE` records the complete transition (swap: staged entry + artifact size/mtime, the live entry it replaces, mount path and remount/add, entries to retire, `--allow-older`; cleanup: every deletion with its registry entry and file size/mtime). `--apply-plan FILE` takes the registry lock, re-verifies every precondition, and refuses — changing nothing — if any of it moved since the review; a hand-edited plan fails its own `plan_id` check. A bare `--apply` is refused; `--apply --unpinned` applies whatever is current and is for a human at the console only. The old `--entry-id` / `--entry-ids` / `--approval-token` pins are gone.
+
+**Registry locking**: `registry.py` serializes its own writes (`flock` on `state/registry.json.lock`) and never reuses an `entry_id` (it persists `last_entry_id`), so concurrent writers can't lose updates and an ID-pinned plan can never match a different artifact. `--apply-plan` holds that lock from verification through the last registry update.
 
 **Automation boundary**: `casket-check.sh` is read-only (network queries only) and safe for automation. **build is also non-destructive** (creates new files + registers as staged in the registry, no sudo required) and safe for automation — **automated via timer since 2026-07-16** (wakes up Friday 23:30, runs **every 3 weeks**; changed from weekly on 2026-09-12; see casket-auto-update section below. Manual operation from 2026-07-12 to 07-16; automated after all phases went STALE during that period). swap/cleanup remain human-gated with explicit `--apply` — a-rpm inherently requires logging into a subscribed VM and can't be unattended, and destructive production operations follow this repository's existing convention (dry-run default + explicit apply, as in `casket-swap.sh` / `casket-mounts.sh`).
 

@@ -125,8 +125,8 @@ targeted. Four drivers wrap the per-phase pipeline:
 ```bash
 ./scripts/casket-check.sh                 # read-only freshness check, safe to cron
 ./scripts/casket-build.sh   --apply       # build, register as staged
-./scripts/casket-swap.sh    --apply       # point the mounts at the staged artifact (needs sudo)
-./scripts/casket-cleanup.sh --apply       # delete retired artifacts past the retention window
+./scripts/casket-swap.sh    --plan-out P  # review, then: sudo ./scripts/casket-swap.sh --apply-plan P
+./scripts/casket-cleanup.sh --plan-out P  # review, then: ./scripts/casket-cleanup.sh --apply-plan P
 ```
 
 See [docs/operations.md](docs/operations.md) for the full flow.

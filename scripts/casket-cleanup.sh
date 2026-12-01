@@ -1,94 +1,154 @@
 #!/bin/bash
-# List (and, with --apply, delete) retired casket artifacts older than a
+# List (and, with --apply-plan, delete) retired casket artifacts older than a
 # retention window. Retired = casket-swap.sh already moved production off
 # them; they're rollback insurance only. Dry-run by default.
 #
-# Usage: casket-cleanup.sh [--older-than-days N] [--entry-ids ID[,ID...]] [--approval-token TOKEN] [--apply]
+# Plan manifests (2026-12, #23): the dry-run can write the exact deletion set
+# to a file (--plan-out). Each planned deletion pins the registry entry
+# (entry_id, id, artifact_path, retired_at, status) and the file's size+mtime.
+# --apply-plan takes the build lock and the registry lock, re-verifies EVERY
+# planned deletion first, and deletes nothing unless all of them still match;
+# it then deletes exactly that set -- entries that crossed the retention cutoff
+# after the review are left for the next plan. A bare --apply (no plan) is
+# refused unless --unpinned says so explicitly.
+#
+#   casket-cleanup.sh --plan-out /tmp/cleanup.json      # review
+#   casket-cleanup.sh --apply-plan /tmp/cleanup.json    # delete exactly that
+#
+# Usage: casket-cleanup.sh [--older-than-days N] [--plan-out FILE]
+#        casket-cleanup.sh --apply-plan FILE
+#        casket-cleanup.sh [--older-than-days N] --apply --unpinned
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 source "$SCRIPT_DIR/lib.sh"
+# shellcheck source=lib-plan.sh
+source "$SCRIPT_DIR/lib-plan.sh"
 set +e +o pipefail
 
-DAYS=14; APPLY=0; EXPECT_IDS=""; EXPECT_SET=0; EXPECT_TOKEN=""
+USAGE="casket-cleanup.sh [--older-than-days N] [--plan-out FILE] | --apply-plan FILE | [--older-than-days N] --apply --unpinned"
+DAYS=14; APPLY=0; UNPINNED=0; PLAN_OUT=""; APPLY_PLAN=""
 while (( $# )); do
     case "$1" in
         --older-than-days) DAYS="$2"; shift 2 ;;
-        --entry-ids) EXPECT_IDS="$2"; EXPECT_SET=1; shift 2 ;;
-        --approval-token) EXPECT_TOKEN="$2"; shift 2 ;;
+        --plan-out) PLAN_OUT="$2"; shift 2 ;;
+        --apply-plan) APPLY_PLAN="$2"; APPLY=1; shift 2 ;;
         --apply) APPLY=1; shift ;;
-        -h|--help) echo "casket-cleanup.sh [--older-than-days N] [--entry-ids ID[,ID...]] [--approval-token TOKEN] [--apply]"; exit 0 ;;
+        --unpinned) UNPINNED=1; shift ;;
+        --entry-ids|--approval-token)
+            die "$1 was replaced by plan manifests: dry-run with --plan-out FILE, then --apply-plan FILE" ;;
+        -h|--help) echo "$USAGE"; exit 0 ;;
         *) die "unknown arg: $1" ;;
     esac
 done
-require_cmd python3 jq date du sort paste tr sha256sum flock
+require_cmd python3 jq date du sort paste sha256sum stat flock
+[[ "$DAYS" =~ ^[0-9]+$ ]] || die "--older-than-days needs a non-negative integer, got '$DAYS'"
+
+[[ -n "$PLAN_OUT" && $APPLY -eq 1 ]] && die "--plan-out is for the dry-run; apply the written plan with --apply-plan"
+[[ -n "$APPLY_PLAN" && $UNPINNED -eq 1 ]] && die "--unpinned and --apply-plan are mutually exclusive"
+if (( APPLY )) && [[ -z "$APPLY_PLAN" ]] && (( ! UNPINNED )); then
+    die "--apply needs a reviewed plan: dry-run with --plan-out FILE, then --apply-plan FILE (or pass --unpinned to delete whatever is current)"
+fi
 
 if (( APPLY )); then
     LOCK_FILE="$CASKET_WORK/state/auto-update.lock"
     mkdir -p "$(dirname "$LOCK_FILE")"
     exec 8>"$LOCK_FILE"
     flock -n 8 || die "another build or auto-update holds $LOCK_FILE; exiting"
+    registry_lock_acquire
 fi
 
+# deletion_json ENTRY_JSON — the pinned form of one deletion.
+deletion_json() {
+    local path
+    path=$(jq -r '.artifact_path' <<<"$1")
+    jq -S -c --argjson stat "$(artifact_stat "$path")" \
+        '{entry_id, id, artifact_path, retired_at, status} + {stat: $stat}' <<<"$1"
+}
+
+delete_one() {   # delete_one ENTRY_ID PATH
+    if rm -f -- "$2"; then
+        log "  deleted $2"
+    else
+        log "WARN: could not delete $2 -- registry entry_id=$1 kept"
+        return 1
+    fi
+    python3 "$REGISTRY_PY" remove --entry-id "$1" --expect-status retired \
+        && log "  removed entry_id=$1 from registry"
+}
+
+# ---------------------------------------------------------------- apply-plan
+if [[ -n "$APPLY_PLAN" ]]; then
+    PLANNED=$(plan_load "$APPLY_PLAN" casket-cleanup) || exit 1
+    mapfile -t PLANNED_DELS < <(jq -c '.deletions[]' <<<"$PLANNED")
+    (( ${#PLANNED_DELS[@]} )) || { echo "plan has no deletions; nothing to do"; exit 0; }
+    # Verify all preconditions before the first deletion.
+    problems=()
+    for d in "${PLANNED_DELS[@]}"; do
+        eid=$(jq -r .entry_id <<<"$d")
+        cur=$(python3 "$REGISTRY_PY" get --entry-id "$eid" 2>/dev/null)
+        if [[ -z "$cur" ]]; then
+            problems+=("entry_id=$eid no longer in the registry")
+            continue
+        fi
+        now=$(deletion_json "$cur")
+        [[ "$now" == "$(jq -S -c . <<<"$d")" ]] \
+            || problems+=("entry_id=$eid changed: planned $(jq -S -c . <<<"$d") current $now")
+    done
+    if (( ${#problems[@]} )); then
+        for p in "${problems[@]}"; do log "  $p"; done
+        die "refusing to apply a stale plan (nothing deleted); re-run the dry-run with --plan-out and re-approve"
+    fi
+    log "plan $APPLY_PLAN matches current state (plan_id $(jq -r .plan_id <<<"$PLANNED")); deleting ${#PLANNED_DELS[@]} artifact(s)"
+    rc=0
+    for d in "${PLANNED_DELS[@]}"; do
+        delete_one "$(jq -r .entry_id <<<"$d")" "$(jq -r .artifact_path <<<"$d")" || rc=1
+    done
+    exit $rc
+fi
+
+# ------------------------------------------------------- dry-run / unpinned
 CUTOFF=$(date -u -d "-${DAYS} days" +%Y-%m-%dT%H:%M:%SZ)
 log "retention: $DAYS days (cutoff $CUTOFF)"
 
-CAND_IDS=()
-CAND_PATHS=()
-CAND_TOKENS=()
-CAND_LINES=()
+DELS=()
 while IFS= read -r entry; do
     [[ -z "$entry" ]] && continue
     retired_at=$(echo "$entry" | jq -r '.retired_at // empty')
     [[ -n "$retired_at" ]] || continue
     [[ "$retired_at" < "$CUTOFF" ]] || continue
-    entry_id=$(echo "$entry" | jq -r '.entry_id')
-    id=$(echo "$entry" | jq -r '.id')
-    path=$(echo "$entry" | jq -r '.artifact_path')
-    size="(missing)"
-    [[ -e "$path" ]] && size=$(du -h "$path" 2>/dev/null | awk '{print $1}')
-    CAND_IDS+=("$entry_id")
-    CAND_PATHS+=("$path")
-    CAND_TOKENS+=("${entry_id}:${path}:${retired_at}")
-    CAND_LINES+=("entry_id=$entry_id id=$id retired_at=$retired_at size=$size path=$path")
+    DELS+=("$(deletion_json "$entry")")
 done < <(python3 "$REGISTRY_PY" list --status retired --json | jq -c '.[]')
 
-ACTUAL_NORM=""
-ACTUAL_TOKEN=""
-if (( ${#CAND_IDS[@]} )); then
-    ACTUAL_NORM=$(printf '%s\n' "${CAND_IDS[@]}" | sort -nu | paste -sd,)
-    ACTUAL_TOKEN=$(printf '%s\n' "${CAND_TOKENS[@]}" | LC_ALL=C sort | sha256sum | cut -c1-12)
-fi
-
-if (( EXPECT_SET )); then
-    EXPECT_NORM=$(printf '%s\n' "$EXPECT_IDS" | tr ',' '\n' | sed '/^$/d' | sort -nu | paste -sd,)
-    if [[ "$ACTUAL_NORM" != "$EXPECT_NORM" ]]; then
-        die "cleanup candidates changed (expected [$EXPECT_NORM], got [$ACTUAL_NORM]); re-run dry-run and re-approve"
-    fi
-fi
-
-if [[ -n "$EXPECT_TOKEN" && "$ACTUAL_TOKEN" != "$EXPECT_TOKEN" ]]; then
-    die "cleanup approval_token changed (expected $EXPECT_TOKEN, got $ACTUAL_TOKEN); re-run dry-run and re-approve"
-fi
-
-if (( ${#CAND_IDS[@]} == 0 )); then
+if (( ${#DELS[@]} == 0 )); then
     echo "nothing older than $DAYS days"
     exit 0
 fi
 
-for line in "${CAND_LINES[@]}"; do
-    echo "$line"
+for d in "${DELS[@]}"; do
+    path=$(jq -r .artifact_path <<<"$d")
+    size="(missing)"
+    [[ -e "$path" ]] && size=$(du -h "$path" 2>/dev/null | awk '{print $1}')
+    jq -r --arg size "$size" '"entry_id=\(.entry_id) id=\(.id) retired_at=\(.retired_at) size=\($size) path=\(.artifact_path)"' <<<"$d"
 done
 
 if (( APPLY )); then
-    for i in "${!CAND_IDS[@]}"; do
-        entry_id="${CAND_IDS[$i]}"
-        path="${CAND_PATHS[$i]}"
-        rm -f "$path" && log "  deleted $path"
-        python3 "$REGISTRY_PY" remove --entry-id "$entry_id" && log "  removed entry_id=$entry_id from registry"
+    rc=0
+    for d in "${DELS[@]}"; do
+        delete_one "$(jq -r .entry_id <<<"$d")" "$(jq -r .artifact_path <<<"$d")" || rc=1
     done
+    exit $rc
+fi
+
+PLAN=$(printf '%s\n' "${DELS[@]}" | jq -S -s -c \
+    --argjson version "$PLAN_VERSION" --argjson days "$DAYS" --arg cutoff "$CUTOFF" \
+    '{kind: "casket-cleanup", version: $version, older_than_days: $days, cutoff: $cutoff,
+      deletions: sort_by(.entry_id)}')
+echo "candidate entry_ids: $(jq -r '[.deletions[].entry_id] | map(tostring) | join(",")' <<<"$PLAN")"
+echo "plan_id: $(plan_id_of "$PLAN")"
+if [[ -n "$PLAN_OUT" ]]; then
+    plan_write "$PLAN_OUT" "$PLAN" >/dev/null || exit 1
+    echo "plan: written to $PLAN_OUT -- review it, then: $0 --apply-plan $PLAN_OUT"
 else
-    echo "candidate entry_ids: $ACTUAL_NORM"
-    echo "approval_token: $ACTUAL_TOKEN"
-    echo "(dry-run; re-run with --apply to delete files + remove registry entries)"
+    echo "(dry-run; write a plan with --plan-out FILE, then --apply-plan FILE to delete files + remove registry entries)"
 fi

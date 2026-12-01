@@ -11,7 +11,7 @@ For script details, see [docs/operations.md](operations.md). For past incidents 
 |---|---|---|
 | **Read-only (Inspection & Triage)** | `casket-check.sh`, `registry.py list`, `casket-swap.sh` (dry-run), `casket-cleanup.sh` (dry-run), `opengrok/scripts/stage-sources.sh --dry-run`, `systemctl status` / `is-active`, `journalctl`, `podman ps` / `logs`, `curl http://localhost:8080/` | **Autonomous** (no prior approval needed) |
 | **Non-destructive build (Create `staged` artifacts)** | `casket-build.sh --phase ... --unit ... --apply`, `casket-auto-update.sh --apply` | **Executable on request**. `casket-build.sh --apply` acquires the same exclusive lock on `state/auto-update.lock` as `casket-auto-update.sh` (exits immediately if held). Before running, also check free disk space on `/` and `/mnt/hdd` |
-| **Production swaps & deletions (Gated)** | `sudo ./scripts/casket-swap.sh ... --apply`, `./scripts/casket-cleanup.sh --apply`, `opengrok/scripts/stage-sources.sh [--plan-out FILE]`, `stage-sources.sh --apply-plan FILE`, `opengrok/scripts/run-opengrok.sh`, deleting `phase-a-rpm/` workdirs or VMs | **Present dry-run output and get user confirmation first** (except when explicitly delegated; `stage-sources.sh --apply-plan` always requires separate approval after showing the prune plan; prompt the user if `sudo` requires a password) |
+| **Production swaps & deletions (Gated)** | `casket-swap.sh --plan-out FILE` → `sudo ./scripts/casket-swap.sh --apply-plan FILE`, `casket-cleanup.sh --plan-out FILE` → `./scripts/casket-cleanup.sh --apply-plan FILE`, `opengrok/scripts/stage-sources.sh [--plan-out FILE]`, `stage-sources.sh --apply-plan FILE`, `opengrok/scripts/run-opengrok.sh`, deleting `phase-a-rpm/` workdirs or VMs | **Present dry-run output and get user confirmation first** (except when explicitly delegated; `stage-sources.sh --apply-plan` always requires separate approval after showing the prune plan; prompt the user if `sudo` requires a password) |
 
 > **Prohibited**: Never hand-edit `state/registry.json` (always use `scripts/registry.py` or `casket-*.sh`).
 
@@ -89,13 +89,13 @@ Because `b-operand` takes 5-8+ hours per minor, a host reboot or `SIGTERM` can i
 
 ### Playbook C: Promote `staged` Caskets to `live` (`casket-swap.sh`)
 1. Check targets with `python3 scripts/registry.py list --status staged`.
-2. Run dry-run first to verify mount changes and staleness guard (`--allow-older`):
+2. Run dry-run first to verify mount changes and staleness guard (`--allow-older`), writing the reviewed transition to a plan file. Present the dry-run output **and** the plan file (staged entry + artifact size/mtime, live entry it replaces, mount path and remount/add, entries to retire) for approval:
    ```bash
-   ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit>
+   ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit> --plan-out /tmp/swap-<phase>-<unit>.json
    ```
-3. Apply with `sudo`, passing `--entry-id <id> --approval-token <token>` from the approved dry-run output so `--apply` aborts if the staged entry or artifact changed in between (prompt the user if `sudo` asks for a password; if a partial swap fails mid-way, reconcile the actual mount against `registry.json` and confirm the retry still targets the approved `entry_id` / artifact before re-running):
+3. Apply exactly the approved plan with `sudo`. `--apply-plan` re-derives the plan under the registry lock and aborts, touching nothing, if anything in it changed (prompt the user if `sudo` asks for a password; if a partial swap fails mid-way, reconcile the actual mount against `registry.json`, then write and approve a fresh plan rather than re-running the old one). Never use `--unpinned`:
    ```bash
-   sudo ./scripts/casket-swap.sh --phase <a|a-rpm|b|b-operand> --unit <unit> --entry-id <id> --approval-token <token> --apply
+   sudo ./scripts/casket-swap.sh --apply-plan /tmp/swap-<phase>-<unit>.json
    ```
 4. **OpenGrok staging & orphan index pruning (two-step gate)**:
    `stage-sources.sh` republishes the entire shared `/srv/opengrok-src` tree (atomically, as a new generation). Preview it, then run it in two gated steps:
@@ -118,13 +118,13 @@ Because `b-operand` takes 5-8+ hours per minor, a host reboot or `SIGTERM` can i
       ```
 
 ### Playbook D: Clean Up Retired Artifacts (`casket-cleanup.sh`)
-1. Run dry-run to review retired entries past the 14-day retention window:
+1. Run dry-run to review retired entries past the 14-day retention window, writing the deletion set to a plan file:
    ```bash
-   ./scripts/casket-cleanup.sh
+   ./scripts/casket-cleanup.sh --plan-out /tmp/cleanup.json
    ```
-2. After approval (or when delegated), run with `--apply` and `--entry-ids` + `--approval-token` from the dry-run output so only the approved artifacts are deleted:
+2. After approval (or when delegated), apply exactly that plan. Every planned deletion is re-verified (registry entry still `retired` with the same path/`retired_at`, file size/mtime unchanged) before the first file is removed; entries that became eligible after the review are left for the next plan. Never use `--unpinned`:
    ```bash
-   ./scripts/casket-cleanup.sh --entry-ids <id1,id2,...> --approval-token <token> --apply
+   ./scripts/casket-cleanup.sh --apply-plan /tmp/cleanup.json
    ```
 
 ### Playbook E: Post-Work `handover.md` Update

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Regression tests for casket-cleanup.sh --entry-ids and casket-build.sh --apply flock.
+# Regression tests for casket-cleanup.sh plan manifests and casket-build.sh --apply flock.
 # Network-free, against throwaway state directories.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,27 +24,54 @@ cat > "$TMP/state/registry.json" <<JSON
 ]}
 JSON
 
-echo "# casket-cleanup.sh --entry-ids binding"
-OUT=$(CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$CLEANUP" 2>&1); RC=$?
-TOKEN=$(awk '/^approval_token: /{print $2}' <<<"$OUT")
-{ (( RC == 0 )) && grep -qF "candidate entry_ids: 1,2" <<<"$OUT" && [[ -n "$TOKEN" ]]; } \
-    && pass "dry-run reports candidate entry_ids and approval_token" \
-    || { bad "dry-run reports candidate entry_ids and approval_token"; echo "$OUT" | sed 's/^/       /'; }
+echo "# casket-cleanup.sh plan manifests"
+cleanup() { OUT=$(CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$CLEANUP" "$@" 2>&1); RC=$?; }
+both_present() { [[ -f "$TMP/hdd/1.sqfs.xz" && -f "$TMP/hdd/2.sqfs.xz" ]]; }
+PLAN="$TMP/cleanup-plan.json"
+cleanup --plan-out "$PLAN"
+{ (( RC == 0 )) && grep -qF "candidate entry_ids: 1,2" <<<"$OUT" && grep -qF "plan_id:" <<<"$OUT" \
+  && [[ $(jq -c '[.deletions[].entry_id]' "$PLAN") == "[1,2]" ]] && both_present; } \
+    && pass "dry-run --plan-out pins the deletion set and deletes nothing" \
+    || { bad "dry-run --plan-out pins the deletion set and deletes nothing"; echo "$OUT" | sed 's/^/       /'; }
 
-OUT=$(CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$CLEANUP" --approval-token deadbeef0000 --apply 2>&1); RC=$?
-{ (( RC != 0 )) && grep -qF "cleanup approval_token changed" <<<"$OUT" && [[ -f "$TMP/hdd/1.sqfs.xz" && -f "$TMP/hdd/2.sqfs.xz" ]]; } \
-    && pass "mismatched --approval-token aborts before deleting anything" \
-    || { bad "mismatched --approval-token aborts before deleting anything"; echo "$OUT" | sed 's/^/       /'; }
+cleanup --apply
+{ (( RC != 0 )) && grep -qF -- "--apply needs a reviewed plan" <<<"$OUT" && both_present; } \
+    && pass "bare --apply is refused" || { bad "bare --apply is refused"; echo "$OUT" | sed 's/^/       /'; }
 
-OUT=$(CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$CLEANUP" --entry-ids 1 --apply 2>&1); RC=$?
-{ (( RC != 0 )) && grep -qF "cleanup candidates changed" <<<"$OUT" && [[ -f "$TMP/hdd/1.sqfs.xz" && -f "$TMP/hdd/2.sqfs.xz" ]]; } \
-    && pass "mismatched --entry-ids aborts before deleting anything" \
-    || { bad "mismatched --entry-ids aborts before deleting anything"; echo "$OUT" | sed 's/^/       /'; }
+cleanup --entry-ids 1,2 --apply
+{ (( RC != 0 )) && grep -qF "replaced by plan manifests" <<<"$OUT" && both_present; } \
+    && pass "legacy --entry-ids points at the plan workflow" || { bad "legacy --entry-ids points at the plan workflow"; echo "$OUT" | sed 's/^/       /'; }
 
-OUT=$(CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$CLEANUP" --entry-ids 2,1 --approval-token "$TOKEN" --apply 2>&1); RC=$?
-{ (( RC == 0 )) && [[ ! -e "$TMP/hdd/1.sqfs.xz" && ! -e "$TMP/hdd/2.sqfs.xz" ]]; } \
-    && pass "matching --entry-ids and --approval-token deletes approved entries" \
-    || { bad "matching --entry-ids and --approval-token deletes approved entries"; echo "$OUT" | sed 's/^/       /'; }
+jq '.deletions[0].artifact_path = "/etc/passwd"' "$PLAN" > "$TMP/tampered.json"
+cleanup --apply-plan "$TMP/tampered.json"
+{ (( RC != 0 )) && grep -qF "modified after it was written" <<<"$OUT" && both_present; } \
+    && pass "hand-edited plan is rejected" || { bad "hand-edited plan is rejected"; echo "$OUT" | sed 's/^/       /'; }
+
+cp -p "$TMP/hdd/2.sqfs.xz" "$TMP/2.bak"; echo replaced-in-place >> "$TMP/hdd/2.sqfs.xz"
+cleanup --apply-plan "$PLAN"
+{ (( RC != 0 )) && grep -qF "entry_id=2 changed" <<<"$OUT" && both_present; } \
+    && pass "one changed artifact aborts the whole plan before any deletion" \
+    || { bad "one changed artifact aborts the whole plan before any deletion"; echo "$OUT" | sed 's/^/       /'; }
+cp -p "$TMP/2.bak" "$TMP/hdd/2.sqfs.xz"
+
+# A third entry that becomes eligible after the review is NOT deleted.
+echo x > "$TMP/hdd/3.sqfs.xz"
+jq --arg p "$TMP/hdd/3.sqfs.xz" '.artifacts += [{"entry_id":3,"id":"b-4.20","phase":"b","unit":"4.20","status":"retired","built_at":"2026-09-01T00:00:00Z","retired_at":"2026-09-02T00:00:00Z","artifact_path":$p,"mount_path":"/x","fingerprint":"f3"}]' \
+    "$TMP/state/registry.json" > "$TMP/r.json" && mv "$TMP/r.json" "$TMP/state/registry.json"
+cleanup --apply-plan "$PLAN"
+{ (( RC == 0 )) && [[ ! -e "$TMP/hdd/1.sqfs.xz" && ! -e "$TMP/hdd/2.sqfs.xz" && -e "$TMP/hdd/3.sqfs.xz" ]] \
+  && [[ $(jq -c '[.artifacts[].entry_id]' "$TMP/state/registry.json") == "[3]" ]]; } \
+    && pass "matching plan deletes exactly the planned set" \
+    || { bad "matching plan deletes exactly the planned set"; echo "$OUT" | sed 's/^/       /'; }
+
+cleanup --apply-plan "$PLAN"
+{ (( RC != 0 )) && grep -qF "no longer in the registry" <<<"$OUT" && [[ -e "$TMP/hdd/3.sqfs.xz" ]]; } \
+    && pass "re-applying a consumed plan is refused" || { bad "re-applying a consumed plan is refused"; echo "$OUT" | sed 's/^/       /'; }
+
+echo "# registry entry IDs stay monotonic after removal"
+NEW_ID=$(python3 "$REGISTRY_PY" --registry "$TMP/state/registry.json" add --phase b --unit 4.21 --fingerprint f --artifact-path /x)
+[[ "$NEW_ID" == 4 ]] && pass "next entry_id is 4 even though only entry 3 remains" || bad "next entry_id is 4 even though only entry 3 remains (got $NEW_ID)"
+
 
 echo "# casket-build.sh --apply flock serialization"
 LOCK="$TMP/state/auto-update.lock"
