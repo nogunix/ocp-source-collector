@@ -80,8 +80,12 @@ operand_cache_enabled() {
 _OPC_CODE_HASH=""
 operand_cache_code_hash() {
     if [[ -z "$_OPC_CODE_HASH" ]]; then
-        local dir="${OPERAND_CACHE_SCRIPT_DIR:-$SCRIPT_DIR}" f
-        _OPC_CODE_HASH=$(
+        # The concatenated sources go in a LOCAL, never in _OPC_CODE_HASH: a
+        # caller that sets `_OPC_CODE_HASH= operand_cache_key ...` exports it,
+        # and once the code files passed 128K (#31/#32) every child process of
+        # the hash pipeline died with E2BIG on Linux (MAX_ARG_STRLEN).
+        local dir="${OPERAND_CACHE_SCRIPT_DIR:-$SCRIPT_DIR}" f content
+        content=$(
             for f in "${OPERAND_CACHE_CODE_FILES[@]}"; do
                 printf '== %s\n' "$f"
                 cat "$dir/$f" 2>/dev/null || printf 'MISSING\n'
@@ -89,7 +93,7 @@ operand_cache_code_hash() {
             printf '== stage_enrich\n'
             declare -f stage_enrich 2>/dev/null || printf 'MISSING\n'
         ) || true
-        _OPC_CODE_HASH=$(printf '%s' "$_OPC_CODE_HASH" | _opc_sha256)
+        _OPC_CODE_HASH=$(printf '%s' "$content" | _opc_sha256)
     fi
     printf '%s\n' "$_OPC_CODE_HASH"
 }
