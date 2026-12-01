@@ -301,6 +301,33 @@ ENVEOF
 ) && pass "load_build_env: a missing file is not an error" \
   || bad  "load_build_env: a missing file is not an error"
 
+TIERS="$GH_SHIM/tiers.env"
+cat > "$TIERS" <<'TIEREOF'
+CASKET_GIT_STORE=/mnt/hdd/casket-git-store
+CASKET_OPERAND_CACHE=/var/cache/operand
+CASKET_SRPM_DIR=/mnt/hdd/casket-srpm-corpus
+TIEREOF
+(
+    env -u CASKET_GIT_STORE -u CASKET_OPERAND_CACHE -u CASKET_SRPM_DIR \
+        CASKET_BUILD_ENV="$TIERS" bash -c '
+            source "$1"
+            load_build_env
+            [[ "$CASKET_GIT_STORE" == /mnt/hdd/casket-git-store \
+               && "$CASKET_OPERAND_CACHE" == /var/cache/operand \
+               && "$CASKET_SRPM_DIR" == /mnt/hdd/casket-srpm-corpus ]]
+        ' _ "$HERE/../scripts/lib.sh"
+) && pass "load_build_env: loads CASKET_GIT_STORE, CASKET_OPERAND_CACHE, CASKET_SRPM_DIR after sourcing lib.sh" \
+  || bad  "load_build_env: loads CASKET_GIT_STORE, CASKET_OPERAND_CACHE, CASKET_SRPM_DIR after sourcing lib.sh"
+(
+    env -u CASKET_GIT_STORE -u CASKET_OPERAND_CACHE CASKET_SRPM_DIR=/explicit/srpm \
+        CASKET_BUILD_ENV="$TIERS" bash -c '
+            source "$1"
+            load_build_env
+            [[ "$CASKET_SRPM_DIR" == /explicit/srpm ]]
+        ' _ "$HERE/../scripts/lib.sh"
+) && pass "load_build_env: explicit CASKET_SRPM_DIR wins over build.env" \
+  || bad  "load_build_env: explicit CASKET_SRPM_DIR wins over build.env"
+
 EMPTYENV="$GH_SHIM/empty.env"; : > "$EMPTYENV"
 out="$(env -u CASKET_DEP_STORE -u CASKET_SUBMODULE_STORE GITHUB_TOKEN=t CASKET_BUILD_ENV="$EMPTYENV" \
     bash "$HERE/../scripts/casket-build.sh" --phase b-operand --unit 4.20 --apply 2>&1)"
