@@ -69,22 +69,26 @@ def resolve_component(name: str, version: str) -> list[dict]:
 def search_text(query: str, version: str = "", path: str = "",
                 max_results: int = 100, ignore_case: bool = True,
                 engine: str = "auto", project: str = "") -> dict:
-    """Full-text search across casket sources. engine: "auto" (OpenGrok if the
-    container is up, else ripgrep), "opengrok", or "ripgrep". An explicit `path`
-    always uses ripgrep and is fastest — narrow with a path from resolve_repo.
-    OpenGrok covers all phases incl. b-operand (`project` e.g. "ocp-4.18.46",
-    "operators-4.18", "layered-4.20"); ripgrep `path` stays available for any tree."""
+    """Full-text search across casket sources. engine: "auto" (OpenGrok if up,
+    else Zoekt if up, else ripgrep), "opengrok", "zoekt", or "ripgrep". An
+    explicit `path` always uses ripgrep and is fastest — narrow with a path
+    from resolve_repo. OpenGrok/Zoekt cover indexed projects (`project` e.g.
+    "ocp-4.20.46", "operators-4.20", "layered-4.20"); ripgrep `path` stays
+    available for any tree."""
     return be.search_text(query, version or None, path or None, max_results,
                           ignore_case, engine, project or None)
 
 
 @mcp.tool()
-def search_symbol(name: str, project: str = "", path: str = "") -> dict:
-    """Find where a symbol is DEFINED (OpenGrok 'def' — types, funcs, consts).
-    Covers all phases incl. b-operand (`project` e.g. "ocp-4.20.27", "operators-4.18",
-    "layered-4.20"). When OpenGrok is down, pass `path` (from resolve_repo) for a
-    scoped ripgrep approximation — whole-mount scans are refused (too slow)."""
-    return be.search_symbol(name, project or None, path or None)
+def search_symbol(name: str, project: str = "", path: str = "",
+                  engine: str = "auto") -> dict:
+    """Find where a symbol is DEFINED (OpenGrok 'def' or Zoekt 'sym:' — types,
+    funcs, consts). engine: "auto" (OpenGrok if up, else Zoekt if up),
+    "opengrok", or "zoekt". Covers indexed projects (`project` e.g.
+    "ocp-4.20.46", "operators-4.20", "layered-4.20"). When both search servers
+    are down, pass `path` (from resolve_repo) for a scoped ripgrep
+    approximation — whole-mount scans are refused (too slow)."""
+    return be.search_symbol(name, project or None, path or None, engine)
 
 
 @mcp.tool()

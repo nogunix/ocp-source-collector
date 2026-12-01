@@ -185,12 +185,12 @@ def test_search_text_passes_through_explicit_args(rec):
 
 def test_search_symbol_defaults(rec):
     _tool("search_symbol")("VirtualMachineInstance")
-    assert rec.last == ("search_symbol", ("VirtualMachineInstance", None, None), {})
+    assert rec.last == ("search_symbol", ("VirtualMachineInstance", None, None, "auto"), {})
 
 
 def test_search_symbol_with_project_and_path(rec):
-    _tool("search_symbol")("Foo", project="ocp-4.20.27", path="/srv/x")
-    assert rec.last == ("search_symbol", ("Foo", "ocp-4.20.27", "/srv/x"), {})
+    _tool("search_symbol")("Foo", project="ocp-4.20.27", path="/srv/x", engine="zoekt")
+    assert rec.last == ("search_symbol", ("Foo", "ocp-4.20.27", "/srv/x", "zoekt"), {})
 
 
 def test_search_refs_defaults(rec):
