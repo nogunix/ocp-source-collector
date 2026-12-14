@@ -5,7 +5,7 @@ same rows as a CycloneDX 1.5 document with PURL-normalized components let an
 offline scanner (OSV-Scanner, Grype, Dependency-Track) read a mounted casket
 directly:
 
-    osv-scanner --sbom /srv/sources-ocp-4.20.22/meta/sbom.cdx.json
+    osv-scanner -L /srv/sources-ocp-4.20.22/meta/sbom.cdx.json
 
 Shape (modeled on hermeto's CycloneDX output):
   metadata.component   the casket itself
