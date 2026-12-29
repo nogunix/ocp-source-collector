@@ -41,6 +41,13 @@ mkdir -p "$TMP/idx/p/meta"; : > "$TMP/idx/p/meta/MANIFEST.json"; mkdir -p "$TMP/
 overlay_each_unit "$TMP/idx" meta/MANIFEST.json seen
 eq "the marker can be a file path" "idx/p -> up/p" "$(cat "$TMP/seen")"
 
+rm -f "$TMP/seen"
+mkdir -p "$TMP/perminor/git" "$TMP/perminor/by-ocp/4.20.1/git"
+out=$( (overlay_each_unit "$TMP/perminor" git seen) 2>&1 ); rc=$?
+{ (( rc != 0 )) && [[ "$out" == *"per-minor Phase A casket"* && ! -e "$TMP/seen" ]]; } \
+    && pass "a per-minor Phase A casket is refused, not taken for one unit" \
+    || bad "a per-minor Phase A casket is refused, not taken for one unit"
+
 echo "# overlay_check_flavor"
 ( overlay_check_flavor A && overlay_check_flavor B ) 2>/dev/null
 eq "A and B are accepted" "0" "$?"

@@ -17,17 +17,22 @@ package.sh -v <version> [-o <outdir>]
   -o, --outdir    where to write the .sqfs.xz (default: $CASKET_OUT, see lib.sh)
   --artifact-out  write the final artifact path to this file (for callers that
                   must not re-derive the date-stamped name -- see lib.sh)
+  --stage-only    stop after the enriched, a+rX stage (<ver>/50-out/stage) and
+                  build no image -- the input package-minor.sh merges into the
+                  per-minor casket
 EOF
 }
 
 VERSION=""
 OUTROOT="${CASKET_OUT}"
 ARTIFACT_OUT=""
+STAGE_ONLY=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -v|--version) VERSION="$2"; shift 2 ;;
         -o|--outdir)  OUTROOT="$2"; shift 2 ;;
         --artifact-out) ARTIFACT_OUT="$2"; shift 2 ;;
+        --stage-only) STAGE_ONLY=1; shift ;;
         -h|--help)    print_usage; exit 0 ;;
         *) die "unknown arg: $1" ;;
     esac
@@ -113,6 +118,14 @@ by-repo/<repo-name>    -> ../git/<dir>  (find a tree by upstream repo name)
 EOF
 
 stage_enrich "$STAGE"
+
+if (( STAGE_ONLY )); then
+    # package-minor.sh mksquashfs-es a merged view and cannot chmod it, so the
+    # stage is normalized here, while it is still a plain directory.
+    stage_normalize "$STAGE"
+    log "stage ready: $STAGE"
+    exit 0
+fi
 
 mkdir -p "$OUTROOT"
 # UTC date, matching casket-build.sh's expected-artifact check (a local-time date

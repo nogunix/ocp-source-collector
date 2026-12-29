@@ -43,6 +43,12 @@ overlay_cleanup() {
 # the marker; otherwise every product subdir that does is one.
 overlay_each_unit() {
     local mount="$1" marker="$2" fn="$3" p
+    # A per-minor Phase A casket (scripts/lib-minor.sh) is a pooled git/ plus
+    # by-ocp/<patch>/ views, not one unit; its root would pass as a unit here.
+    # Rebuild it with package-minor.sh instead.
+    if [[ -d "$mount/git" && -d "$mount/by-ocp" ]]; then
+        die "$mount is a per-minor Phase A casket; overlay repack does not apply (use package-minor.sh)"
+    fi
     if [[ -e "$mount/$marker" ]]; then
         "$fn" "$mount" "$UPPER"
         return

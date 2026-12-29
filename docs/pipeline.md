@@ -12,7 +12,8 @@ Script structure and execution steps for each phase. For artifact contents see [
 | `discover.sh`             | Phase A: Generate images.tsv / commits.tsv from `oc adm release info` |
 | `fetch-git.sh`            | Phase A: Parallel download of tarballs from the GitHub archive API, deduped by (repo, commit) |
 | `manifest.sh`             | Phase A: Generate MANIFEST.json (with SHA256, sizes) |
-| `package.sh`              | Phase A: Output `.sqfs.xz` via mksquashfs |
+| `package.sh`              | Phase A: Output `.sqfs.xz` via mksquashfs (`--stage-only` for `package-minor.sh`) |
+| `package-minor.sh`        | Phase A: Merge per-patch caskets into one per-minor casket (pooled `git/` + `deps/`, one `by-ocp/<patch>/` view per patch; fuse-overlayfs, no root) |
 | `phase-a-rpm-package.sh`  | A-rpm: Consolidate `phase-a-rpm/srpms/` + `phase-a-rpm/rpmdb/` into a single `.sqfs.xz` |
 | `phase-b-discover.sh`     | Phase B: Extract FBC `/configs` from redhat-operator-index + generate operators.tsv/bundles.tsv |
 | `phase-b-fetch-bundles.sh`| Phase B: Pull each operator's default-channel head bundle, extract manifests/metadata, generate containers.tsv (retains rows even without `containerImage` annotation — prerequisite for csv_repo rescue) |
@@ -56,6 +57,24 @@ Options:
 - `fetch-git.sh --limit N` — fetch only N items for smoke testing
 - `fetch-git.sh --jobs N` — parallelism (default 6)
 - `package.sh -o <dir>` — output directory (default `/mnt/hdd/casket-ocp`)
+- `package.sh --stage-only` — stop at the enriched `50-out/stage` (input for `package-minor.sh`)
+
+#### Per-minor casket (`package-minor.sh`, issue #40 — not yet wired into `casket-build.sh`)
+
+Merges per-patch casket roots into `casket-<date>-ocp<minor>.sqfs.xz`, on top of an
+existing per-minor casket if given. Layout and merge rules are in `scripts/lib-minor.sh`.
+
+```bash
+# first build, from the live per-patch mounts
+./scripts/package-minor.sh -m 4.20 --add 4.20.27=/srv/sources-ocp4.20.27 --add 4.20.46=/srv/sources-ocp4.20.46
+# a new z-stream on top of the live per-minor casket
+./scripts/package.sh -v 4.20.50 --stage-only
+./scripts/package-minor.sh -m 4.20 --base /srv/sources-ocp4.20 --add 4.20.50=ocp4.20.50/50-out/stage
+```
+
+The pool is a fuse-overlayfs view over the inputs, so the old archive is never extracted
+(needs `fuse-overlayfs`; `CASKET_MINOR_ASSEMBLE=copy` copies instead, tests only). The
+pool root has no `git/INDEX.tsv`; each `by-ocp/<patch>/` is laid out like a per-patch casket root.
 
 ### Batch multiple versions
 

@@ -53,6 +53,10 @@ targets() {
             ocp*-operators|ocp*-certified-operators|ocp*-community-operators)
                 [[ -d "$m/git" ]] && echo -e "$m\tB\tcasket-${DATE}-${b}.sqfs.xz" ;;
             ocp[0-9]*.[0-9]*)                 # Phase A is the only patch-level mount
+                # A per-minor Phase A casket (by-ocp/ views over a pooled git/,
+                # scripts/lib-minor.sh) is rebuilt by package-minor.sh, never
+                # repacked in place.
+                [[ -d "$m/by-ocp" ]] && continue
                 [[ -d "$m/git" ]] && echo -e "$m\tA\tcasket-${DATE}-${b}.sqfs.xz" ;;
             *) ;;                             # srpms / rhel / opengrok: not ours
         esac
