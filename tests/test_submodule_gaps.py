@@ -25,7 +25,7 @@ def test_unit_minor_reads_every_mount_shape():
 def _idx(*hits):
     index = {}
     for minor, mount, alias in hits:
-        index.setdefault(alias.lower(), []).append((minor, mount, alias))
+        index.setdefault(alias.lower(), []).append((minor, mount, f"by-repo/{alias}"))
     return index
 
 
@@ -61,3 +61,13 @@ def test_match_is_on_the_repo_basename_not_the_owner():
     assert rsg.pick_elsewhere("spiffe/spire", "4.22", index) == ""
     assert rsg.pick_elsewhere("openshift/spiffe-spire", "4.22", index) == \
         "sources-ocp4.22-operators:by-repo/spiffe-spire"
+
+
+def test_per_minor_payload_casket_counts_as_the_payload():
+    """A per-minor Phase A casket (sources-ocp<x.y>, issue #40) is the
+    payload too, and points into its newest view's by-repo/."""
+    index = {"kubernetes": [
+        ("4.22", "sources-ocp4.22-community-operators", "by-repo/kubernetes"),
+        ("4.22", "sources-ocp4.22", "by-ocp/4.22.9/by-repo/kubernetes")]}
+    assert rsg.pick_elsewhere("openshift/kubernetes", "4.22", index) == \
+        "sources-ocp4.22:by-ocp/4.22.9/by-repo/kubernetes"

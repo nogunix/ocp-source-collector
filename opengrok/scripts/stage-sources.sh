@@ -9,7 +9,8 @@
 # project/file paths. This script produces:
 #
 #   /srv/opengrok-src/
-#   ├── ocp-<ver>/<clean-name>      -> /srv/sources-ocp<ver>/git/<name>-<sha>      (Phase A)
+#   ├── ocp-<ver>/<clean-name>      -> /srv/sources-ocp<ver>/git/<name>-<sha>      (Phase A, per-patch)
+#   │                                  or /srv/sources-ocp<minor>/git/<name>-<sha>    (Phase A, per-minor by-ocp/<ver>/)
 #   ├── operators-<minor>/<clean>   -> /srv/sources-ocp<minor>-operators/git/...   (Phase B)
 #   ├── certified-<minor>/<clean>   -> /srv/sources-ocp<minor>-certified-.../git/  (Phase B-certified)
 #   ├── community-<minor>/<clean>   -> /srv/sources-ocp<minor>-community-.../git/  (Phase B-community)
@@ -386,13 +387,26 @@ fi
 # one (/opengrok/src empty, every /xref/ 404 -- 2026-07-30). The build happens
 # off to the side and only the per-project symlinks inside it change.
 
-# Phase A: /srv/sources-ocp<ver>/  (ver like 4.20.22 — three dotted parts; the
-# *.*.* glob excludes the single-dotted "<minor>-operators" dirs and srpms).
-a_all=""
+# Phase A comes in two layouts (issue #40):
+#   per-patch  /srv/sources-ocp<ver>/           (ver like 4.20.22 -- three dotted
+#              parts; the *.*.* glob excludes "<minor>-operators" and srpms)
+#   per-minor  /srv/sources-ocp<minor>/by-ocp/<ver>/  one view per collected
+#              patch, laid out like a per-patch root; git/<dir> link into the
+#              minor's pooled git/
+# Either way a patch is one ocp-<ver> project. A patch present in both (mid-
+# migration) is staged from the per-minor view, the casket that replaces it.
+declare -A A_UNIT=()
 for m in "$SRV_ROOT"/sources-ocp[0-9]*.[0-9]*.[0-9]*; do
   [ -d "$m/git" ] || continue
   case "$m" in *-operators) continue ;; esac
-  ver="$(basename "$m" | sed -E 's/^sources-ocp//')"
+  A_UNIT["$(basename "$m" | sed -E 's/^sources-ocp//')"]="$m"
+done
+for m in "$SRV_ROOT"/sources-ocp[0-9]*.[0-9]*/by-ocp/[0-9]*.[0-9]*.[0-9]*; do
+  [ -f "$m/git/INDEX.tsv" ] || continue
+  A_UNIT["$(basename "$m")"]="$m"
+done
+a_all=""
+for ver in "${!A_UNIT[@]}"; do
   is_allowed "$ver" || { log "Phase A: ocp-$ver (skipped — minor not in whitelist)"; continue; }
   a_all="$a_all$ver
 "
@@ -400,11 +414,11 @@ done
 a_keep="$(printf '%s' "$a_all" | cap_patches "$KEEP_PATCHES")"
 for ver in $(printf '%s' "$a_all" | sort -V); do
   if ! is_kept "$ver" "$a_keep"; then
-    log "Phase A: ocp-$ver (skipped — not among the newest $KEEP_PATCHES patches of $(track_of "$ver"); still mounted at $SRV_ROOT/sources-ocp$ver)"
+    log "Phase A: ocp-$ver (skipped — not among the newest $KEEP_PATCHES patches of $(track_of "$ver"); still mounted at ${A_UNIT[$ver]})"
     continue
   fi
   log "Phase A: ocp-$ver"
-  stage_or_note_empty "$SRV_ROOT/sources-ocp$ver/git" "$BUILD_DIR/ocp-$ver" "${ver%.*}"
+  stage_or_note_empty "${A_UNIT[$ver]}/git" "$BUILD_DIR/ocp-$ver" "${ver%.*}"
   # repo -> staged project path, so a layered product that could not fetch a
   # repo can at least point at the payload build of it. Only 17 of the 82
   # unfetchable layered-4.18 repos are in the payload (measured 2026-07-30) --
@@ -412,7 +426,7 @@ for ver in $(printf '%s' "$a_all" | sort -V); do
   # covered by Phase A, so this is a partial pointer, never a substitute.
   # Keyed by minor: a layered-4.18 product must be pointed at ocp-4.18.48, never
   # at another minor's payload.
-  idx="$SRV_ROOT/sources-ocp$ver/git/INDEX.tsv"
+  idx="${A_UNIT[$ver]}/git/INDEX.tsv"
   [ -r "$idx" ] && awk -F'\t' -v p="ocp-$ver" -v m="${ver%.*}" 'FNR>1 && $2!="" {
       d=$1; sub(/-[0-9a-f]{7,40}$/, "", d); print m"\t"$2"\t"p"/"d
   }' "$idx" >> "$PHASE_A_MAP"

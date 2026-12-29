@@ -186,6 +186,22 @@ class TestBuildRepoIndex:
         assert index["kubevirt"][0][0] == "4.20"  # minor
         assert index["kubevirt"][0][1] == "sources-ocp4.20.22"  # mount
 
+    def test_per_minor_uses_newest_view(self, tmp_path):
+        mount = tmp_path / "sources-ocp4.20"
+        (mount / "git").mkdir(parents=True)
+        for v in ("4.20.9", "4.20.10"):
+            (mount / "by-ocp" / v / "by-repo" / f"kv-{v}").mkdir(parents=True)
+        (mount / "by-ocp" / "README").mkdir()
+        index = build_repo_index([("sources-ocp4.20", "", str(mount))])
+        assert index == {"kv-4.20.10": [("4.20", "sources-ocp4.20",
+                                         "by-ocp/4.20.10/by-repo/kv-4.20.10")]}
+
+    def test_per_minor_without_views_falls_back(self, tmp_path):
+        mount = tmp_path / "sources-ocp4.20"
+        (mount / "git").mkdir(parents=True)
+        (mount / "by-ocp").mkdir()
+        assert build_repo_index([("sources-ocp4.20", "", str(mount))]) == {}
+
     def test_no_byrepo(self, tmp_path):
         mount = tmp_path / "sources-ocp4.20.22"
         mount.mkdir(parents=True)

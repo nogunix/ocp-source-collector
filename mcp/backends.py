@@ -37,14 +37,23 @@ CASKET_WORK = os.environ.get("CASKET_WORK") or os.path.dirname(
 # ------------------------------------------------------------------ discovery
 @dataclass(frozen=True)
 class Mount:
-    path: str          # /srv/sources-ocp4.18.46
-    name: str          # sources-ocp4.18.46
+    path: str          # /srv/sources-ocp4.18.46 | /srv/sources-ocp4.18/by-ocp/4.18.46
+    name: str          # sources-ocp4.18.46      | sources-ocp4.18/by-ocp/4.18.46
     suffix: str        # ocp4.18.46 | ocp4.18-operators | ocp4.18-certified-operators | layered-ocp4.18 | ocp-srpms
     phase: str         # a | a-rpm | b | b-certified | b-community | b-operand | other
     version: str       # 4.18.46 | 4.18 | "" (srpms)
 
 
+# Phase A comes in two layouts (issue #40). Per-patch: /srv/sources-ocp<patch>
+# is one release. Per-minor: /srv/sources-ocp<minor> pools every collected
+# patch's trees under git/ and carries one view per patch at by-ocp/<patch>/,
+# laid out like a per-patch root (git/INDEX.tsv, git/<dir> -> the pool,
+# by-component/, by-repo/, meta/). list_mounts() reports each view as its own
+# phase-a Mount, so every per-unit reader works on both; the per-minor root
+# itself is never a Mount (its meta/ would make it read as one unit). A
+# sources-ocp<minor> without by-ocp/ is not one and is classified as before.
 _PATCH_RE = re.compile(r"^ocp(\d+\.\d+\.\d+)$")
+_MINOR_RE = re.compile(r"^ocp(\d+\.\d+)$")
 _CATALOG_RE = re.compile(r"^ocp(\d+\.\d+)-(certified|community)-operators$")
 _OPER_RE = re.compile(r"^ocp(\d+\.\d+)-operators$")
 _LAYERED_RE = re.compile(r"^layered-ocp(\d+\.\d+)$")
@@ -68,6 +77,19 @@ def _classify(suffix: str) -> tuple[str, str]:
     return "other", ""
 
 
+def _patch_views(path: str, name: str, minor: str) -> list[Mount]:
+    """One phase-a Mount per by-ocp/<patch>/ view of a per-minor casket."""
+    byocp = os.path.join(path, "by-ocp")
+    try:
+        subs = sorted(os.listdir(byocp))
+    except OSError:
+        return []
+    return [Mount(path=os.path.join(byocp, p), name=f"{name}/by-ocp/{p}",
+                  suffix=f"ocp{p}", phase="a", version=p)
+            for p in subs
+            if p.startswith(minor + ".") and os.path.isfile(os.path.join(byocp, p, "git", "INDEX.tsv"))]
+
+
 def list_mounts() -> list[Mount]:
     out: list[Mount] = []
     try:
@@ -81,9 +103,32 @@ def list_mounts() -> list[Mount]:
         if not os.path.isdir(path):
             continue
         suffix = name[len("sources-"):]
+        if (m := _MINOR_RE.match(suffix)) and os.path.isdir(os.path.join(path, "by-ocp")):
+            out.extend(_patch_views(path, name, m.group(1)))
+            continue
         phase, version = _classify(suffix)
         out.append(Mount(path=path, name=name, suffix=suffix, phase=phase, version=version))
-    return out
+    # Mid-migration a patch can be both a legacy mount and a view; the view
+    # (the per-minor casket that replaces it) wins.
+    views = {m.version for m in out if m.phase == "a" and "/by-ocp/" in m.name}
+    return [m for m in out
+            if not (m.phase == "a" and "/by-ocp/" not in m.name and m.version in views)]
+
+
+def _view_for_pool_path(rp: str) -> str | None:
+    """A realpath into a per-minor pool (/srv/sources-ocp4.20/git/<dir>/...)
+    -> the same file through the newest patch view that ships <dir>
+    (/srv/sources-ocp4.20/by-ocp/4.20.46/git/<dir>/...). None otherwise.
+    resolve_* return realpaths, so this is how they find their unit again."""
+    m = re.match(rf"^{re.escape(SRV)}/(sources-ocp\d+\.\d+)/git/([^/]+)(/.*)?$", rp)
+    if not m:
+        return None
+    root, d, rest = m.group(1), m.group(2), m.group(3) or ""
+    views = [v for v in list_mounts() if v.name.startswith(root + "/by-ocp/")]
+    for v in sorted(views, key=lambda v: [int(x) for x in v.version.split(".")], reverse=True):
+        if os.path.lexists(os.path.join(v.path, "git", d)):
+            return os.path.join(v.path, "git", d) + rest
+    return None
 
 
 def _mounts_for_version(version: str, phase: str | None = None) -> list[Mount]:
@@ -363,6 +408,33 @@ def grep(pattern: str, path: str, glob: str | None = None,
             "count": len(res), "results": res[:max_results]}
 
 
+_VIEW_RE = re.compile(r"/sources-ocp\d+\.\d+/by-ocp/[^/]+(/git)?$")
+
+
+def _rg_roots(roots: list[str]) -> list[str]:
+    """ripgrep does not follow symlinks, and a per-minor view's git/<dir> are
+    all symlinks into the pool: replace a view (or its git/) by the pool trees
+    it links to, plus its meta/ for a whole view. Duplicates go, so a minor's
+    views search each pooled tree once."""
+    out: list[str] = []
+    for r in roots:
+        m = _VIEW_RE.search(r)
+        if not m:
+            out.append(r)
+            continue
+        view = r[:-4] if m.group(1) else r
+        git = os.path.join(view, "git")
+        try:
+            names = sorted(os.listdir(git))
+        except OSError:
+            names = []
+        out += [os.path.realpath(os.path.join(git, n)) for n in names
+                if os.path.isdir(os.path.join(git, n))]
+        if not m.group(1):
+            out.append(os.path.join(view, "meta"))
+    return list(dict.fromkeys(out))
+
+
 def _rg_search_text(query, version, path, max_results, ignore_case) -> dict:
     roots: list[str] = []
     if path:
@@ -371,6 +443,7 @@ def _rg_search_text(query, version, path, max_results, ignore_case) -> dict:
         roots = [m.path for m in _mounts_for_version(version)]
     else:
         roots = [m.path for m in list_mounts()]
+    roots = _rg_roots(roots)
     if not roots:
         return {"backend": "ripgrep", "query": query, "count": 0, "results": [],
                 "note": "no matching mounts"}
@@ -797,6 +870,8 @@ def permalink(path: str, line: int = 0) -> dict:
     rp = safe_path(path)
     if not os.path.exists(rp):
         return {"error": f"path does not exist: {path}"}
+    # A per-minor pool path belongs to no unit until mapped onto a patch view.
+    rp = _view_for_pool_path(rp) or rp
 
     # 1. Find which mount this path belongs to
     mount: Mount | None = None

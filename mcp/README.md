@@ -24,7 +24,7 @@ refused with guidance. OpenGrok indexes **all phases incl. b-operand** (projects
 
 | Tool | What it does |
 |---|---|
-| `list_versions()` | Mounted caskets with phase (A/B/C/D) + version |
+| `list_versions()` | Mounted caskets with phase (A/B/C/D) + version. A per-minor Phase A casket (`/srv/sources-ocp<minor>`, issue #40) is listed as one phase-a entry per `by-ocp/<patch>/` view, so every tool answers per patch on both layouts; pool paths (`…/sources-ocp<minor>/git/<dir>`) map back to the newest view shipping that tree |
 | `list_components(version, phase?)` | Component trees from each mount's `git/INDEX.tsv` |
 | `resolve_repo(repo, version)` | Upstream repo → on-disk path (via `by-repo/`; defeats dedup naming, e.g. kubevirt core hidden under `libguestfs-tools-*`) |
 | `resolve_component(name, version)` | Component/operand → on-disk path (via `by-component/`) |

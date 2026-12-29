@@ -189,6 +189,32 @@ mkdir -p "$D/index/ocp-4.17.1"
 run_stage --prune-index --unpinned; rc=$?
 check "--prune-index --unpinned still prunes (explicit opt-out)" '[ "$rc" -eq 0 ] && [ ! -e "$D/index/ocp-4.17.1" ]'
 
+echo "# stage-sources.sh: per-minor Phase A casket (issue #40)"
+SRV="$T/srv2"; CFG="$T/cfg2"
+M="$SRV/sources-ocp4.21"
+mkdir -p "$M/git/etcd-111111111111" "$M/git/etcd-222222222222" "$M/meta" "$CFG" \
+         "$SRV/sources-ocp4.21.2/git/etcd-999999999999"
+for p in 4.21.1:etcd-111111111111 4.21.2:etcd-222222222222; do
+    v="${p%%:*}"; d="${p#*:}"
+    mkdir -p "$M/by-ocp/$v/git"
+    printf 'dir\trepo\tref\tversion\tcomponents\n%s\thttps://github.com/etcd-io/etcd\tsha\t\tetcd\n' "$d" > "$M/by-ocp/$v/git/INDEX.tsv"
+    ln -s "../../../git/$d" "$M/by-ocp/$v/git/$d"
+done
+printf '4.21\nkeep-patches: 1\n' > "$CFG/opengrok-minors.txt"
+run_stage; rc=$?
+check "per-minor: real run exits 0" '[ "$rc" -eq 0 ]'
+check "per-minor: newest view staged as ocp-<patch>" '[ -L "$SRV/opengrok-src/ocp-4.21.2" ]'
+check "per-minor: a view wins over the legacy mount of the same patch" \
+      '[ "$(readlink "$SRV/opengrok-src/ocp-4.21.2/etcd")" = "$M/git/etcd-222222222222" ]'
+check "per-minor: component links the pool tree directly, not the view link" \
+      '[ ! -L "$(readlink "$SRV/opengrok-src/ocp-4.21.2/etcd")" ]'
+check "per-minor: keep-patches still caps the views" '[ ! -e "$SRV/opengrok-src/ocp-4.21.1" ]'
+check "per-minor: the minor root is not a project" '[ ! -e "$SRV/opengrok-src/ocp-4.21" ]'
+printf '4.21\nkeep-patches: 0\n' > "$CFG/opengrok-minors.txt"
+sleep 1; run_stage
+check "per-minor: keep-patches 0 stages every view" \
+      '[ "$(readlink "$SRV/opengrok-src/ocp-4.21.1/etcd")" = "$M/git/etcd-111111111111" ]'
+
 if (( fail )); then
     printf '\n%d test(s) FAILED\n' "$fail"; exit 1
 fi
