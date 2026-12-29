@@ -403,6 +403,7 @@ for m in "$SRV_ROOT"/sources-ocp[0-9]*.[0-9]*.[0-9]*; do
 done
 for m in "$SRV_ROOT"/sources-ocp[0-9]*.[0-9]*/by-ocp/[0-9]*.[0-9]*.[0-9]*; do
   [ -f "$m/git/INDEX.tsv" ] || continue
+  case "$(basename "$m")" in *[!0-9.]*) continue ;; esac   # x.y.z only, as casket-mcp
   A_UNIT["$(basename "$m")"]="$m"
 done
 a_all=""

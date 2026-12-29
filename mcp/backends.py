@@ -87,7 +87,7 @@ def _patch_views(path: str, name: str, minor: str) -> list[Mount]:
     return [Mount(path=os.path.join(byocp, p), name=f"{name}/by-ocp/{p}",
                   suffix=f"ocp{p}", phase="a", version=p)
             for p in subs
-            if p.startswith(minor + ".") and os.path.isfile(os.path.join(byocp, p, "git", "INDEX.tsv"))]
+            if re.fullmatch(rf"{re.escape(minor)}\.\d+", p) and os.path.isfile(os.path.join(byocp, p, "git", "INDEX.tsv"))]
 
 
 def list_mounts() -> list[Mount]:
@@ -113,6 +113,18 @@ def list_mounts() -> list[Mount]:
     views = {m.version for m in out if m.phase == "a" and "/by-ocp/" in m.name}
     return [m for m in out
             if not (m.phase == "a" and "/by-ocp/" not in m.name and m.version in views)]
+
+
+def _view_for_shadowed(rp: str) -> str | None:
+    """A path under a legacy /srv/sources-ocp<patch> that list_mounts() hides
+    because a per-minor view of the same patch exists -> the same path in
+    that view. Old OpenGrok results and notes still carry legacy paths."""
+    m = re.match(rf"^{re.escape(SRV)}/sources-ocp(\d+\.\d+)\.(\d+)(/.*)?$", rp)
+    if not m:
+        return None
+    view = os.path.join(SRV, f"sources-ocp{m.group(1)}", "by-ocp", f"{m.group(1)}.{m.group(2)}")
+    cand = view + (m.group(3) or "")
+    return cand if os.path.isdir(view) and os.path.lexists(cand) else None
 
 
 def _view_for_pool_path(rp: str) -> str | None:
@@ -402,36 +414,43 @@ def grep(pattern: str, path: str, glob: str | None = None,
         args.append("-i")
     if glob:
         args += ["-g", glob]
-    args += ["-e", pattern, rp]
+    args += ["-e", pattern, *_rg_roots([rp])]
     res = _rg(args)
     return {"backend": "ripgrep", "pattern": pattern, "root": rp,
             "count": len(res), "results": res[:max_results]}
 
 
-_VIEW_RE = re.compile(r"/sources-ocp\d+\.\d+/by-ocp/[^/]+(/git)?$")
+_VIEW_RE = re.compile(r"/sources-ocp\d+\.\d+/by-ocp(/[^/]+)?(/(git|by-component|by-repo))?$")
+
+
+def _linked_trees(d: str) -> list[str]:
+    """Realpaths of the dirs a view subdir links to (git/, by-component/, by-repo/)."""
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return []
+    return [os.path.realpath(os.path.join(d, n)) for n in names
+            if os.path.isdir(os.path.join(d, n))]
 
 
 def _rg_roots(roots: list[str]) -> list[str]:
-    """ripgrep does not follow symlinks, and a per-minor view's git/<dir> are
-    all symlinks into the pool: replace a view (or its git/) by the pool trees
-    it links to, plus its meta/ for a whole view. Duplicates go, so a minor's
-    views search each pooled tree once."""
+    """ripgrep does not follow symlinks, and inside a per-minor casket every
+    tree is reached through one: a view's git/<dir>, by-component/<name> and
+    by-repo/<repo> all link into the pool. Replace such a root by the pool
+    trees it links to (plus meta/ for a whole view; the pool git/ for by-ocp/
+    itself). Duplicates go, so a minor's views search each tree once."""
     out: list[str] = []
     for r in roots:
         m = _VIEW_RE.search(r)
         if not m:
             out.append(r)
-            continue
-        view = r[:-4] if m.group(1) else r
-        git = os.path.join(view, "git")
-        try:
-            names = sorted(os.listdir(git))
-        except OSError:
-            names = []
-        out += [os.path.realpath(os.path.join(git, n)) for n in names
-                if os.path.isdir(os.path.join(git, n))]
-        if not m.group(1):
-            out.append(os.path.join(view, "meta"))
+        elif not m.group(1):                      # .../by-ocp
+            out.append(os.path.join(os.path.dirname(r), "git"))
+        elif m.group(2):                          # .../by-ocp/<p>/{git,by-component,by-repo}
+            out += _linked_trees(r)
+        else:                                     # .../by-ocp/<p>
+            out += _linked_trees(os.path.join(r, "git"))
+            out.append(os.path.join(r, "meta"))
     return list(dict.fromkeys(out))
 
 
@@ -651,7 +670,7 @@ def _rg_def_fallback(name: str, path: str) -> dict:
     whole-mount scan is too slow on squashfs-xz). Declaration keywords only."""
     rp = safe_path(path)
     pat = rf"\b(type|func|class|def|interface|struct|const|var|enum)\s+{re.escape(name)}\b"
-    res = _rg(["-n", "--max-count=50", "-e", pat, rp], timeout=60)
+    res = _rg(["-n", "--max-count=50", "-e", pat, *_rg_roots([rp])], timeout=60)
     return {"backend": "ripgrep(opengrok down — approximate def, scoped)",
             "query": name, "root": rp, "count": len(res), "results": res[:50]}
 
@@ -871,7 +890,7 @@ def permalink(path: str, line: int = 0) -> dict:
     if not os.path.exists(rp):
         return {"error": f"path does not exist: {path}"}
     # A per-minor pool path belongs to no unit until mapped onto a patch view.
-    rp = _view_for_pool_path(rp) or rp
+    rp = _view_for_pool_path(rp) or _view_for_shadowed(rp) or rp
 
     # 1. Find which mount this path belongs to
     mount: Mount | None = None

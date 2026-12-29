@@ -200,8 +200,10 @@ for p in 4.21.1:etcd-111111111111 4.21.2:etcd-222222222222; do
     printf 'dir\trepo\tref\tversion\tcomponents\n%s\thttps://github.com/etcd-io/etcd\tsha\t\tetcd\n' "$d" > "$M/by-ocp/$v/git/INDEX.tsv"
     ln -s "../../../git/$d" "$M/by-ocp/$v/git/$d"
 done
+mkdir -p "$M/by-ocp/4.21.9-rc.0/git"; printf 'dir\n' > "$M/by-ocp/4.21.9-rc.0/git/INDEX.tsv"
 printf '4.21\nkeep-patches: 1\n' > "$CFG/opengrok-minors.txt"
 run_stage; rc=$?
+check "per-minor: a non x.y.z view name is not a patch" '[ ! -e "$SRV/opengrok-src/ocp-4.21.9-rc.0" ]'
 check "per-minor: real run exits 0" '[ "$rc" -eq 0 ]'
 check "per-minor: newest view staged as ocp-<patch>" '[ -L "$SRV/opengrok-src/ocp-4.21.2" ]'
 check "per-minor: a view wins over the legacy mount of the same patch" \

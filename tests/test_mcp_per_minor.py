@@ -127,6 +127,28 @@ def test_permalink_on_a_view_path(srv):
     assert r["ref"] == NEW and r["mount"] == "sources-ocp4.20/by-ocp/4.20.46"
 
 
+def test_permalink_on_a_shadowed_legacy_path(srv):
+    """Mid-migration the legacy mount is hidden behind the view; its paths
+    (old OpenGrok hits, notes) still resolve, through the view."""
+    legacy = srv / "sources-ocp4.20.46" / "git" / "etcd-bbbbbbb" / "server"
+    legacy.mkdir(parents=True)
+    (legacy / "main.go").write_text("package main\n")
+    r = be.permalink(str(legacy / "main.go"))
+    assert r["ref"] == NEW and r["mount"] == "sources-ocp4.20/by-ocp/4.20.46"
+    assert be._view_for_shadowed(str(srv / "sources-ocp4.20.46" / "git" / "nope")) is None
+    assert be._view_for_shadowed(str(srv / "sources-ocp4.20-operators" / "x")) is None
+
+
+def test_non_numeric_view_names_are_not_patches(srv):
+    v = srv / "sources-ocp4.20" / "by-ocp" / "4.20.0-rc.0" / "git"
+    v.mkdir(parents=True)
+    (v / "INDEX.tsv").write_text("dir\n")
+    assert [m.version for m in be.list_mounts()] == ["4.20.27", "4.20.46"]
+    # and a pool permalink on that minor still works (used to raise ValueError)
+    p = srv / "sources-ocp4.20" / "git" / "etcd-aaaaaaa" / "server" / "main.go"
+    assert be.permalink(str(p))["ref"] == OLD
+
+
 def test_shared_tree_maps_to_the_newest_patch(srv):
     m = srv / "sources-ocp4.20"
     (m / "by-ocp" / "4.20.46" / "git" / "etcd-aaaaaaa").symlink_to("../../../git/etcd-aaaaaaa")
@@ -159,6 +181,26 @@ def test_rg_roots_view_without_git(srv):
     v = srv / "sources-ocp4.20" / "by-ocp" / "4.20.99"
     v.mkdir()
     assert be._rg_roots([str(v)]) == [str(v / "meta")]
+
+
+def test_rg_roots_other_view_subdirs(srv):
+    m = srv / "sources-ocp4.20"
+    v46 = m / "by-ocp" / "4.20.46"
+    pool46 = str(m / "git" / "etcd-bbbbbbb")
+    assert be._rg_roots([str(v46 / "by-component")]) == [pool46]
+    assert be._rg_roots([str(v46 / "by-repo")]) == [pool46]
+    assert be._rg_roots([str(m / "by-ocp")]) == [str(m / "git")]
+    assert be._rg_roots([str(v46 / "meta")]) == [str(v46 / "meta")]   # real files
+
+
+def test_grep_and_def_fallback_on_a_view_reach_the_pool(srv, monkeypatch):
+    calls = []
+    monkeypatch.setattr(be, "_rg", lambda args, timeout=60: calls.append(args) or [])
+    v = str(srv / "sources-ocp4.20" / "by-ocp" / "4.20.46")
+    be.grep("package", v)
+    be._rg_def_fallback("main", v + "/git")
+    pool = str(srv / "sources-ocp4.20" / "git" / "etcd-bbbbbbb")
+    assert all(pool in a for a in calls) and len(calls) == 2
 
 
 def test_scoped_search_on_a_view_reaches_the_pool(srv, monkeypatch):
