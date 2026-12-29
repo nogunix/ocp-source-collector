@@ -124,7 +124,10 @@ def _view_for_shadowed(rp: str) -> str | None:
         return None
     view = os.path.join(SRV, f"sources-ocp{m.group(1)}", "by-ocp", f"{m.group(1)}.{m.group(2)}")
     cand = view + (m.group(3) or "")
-    return cand if os.path.isdir(view) and os.path.lexists(cand) else None
+    # Only a view list_mounts() reports (and so hides the legacy mount for).
+    if not os.path.isfile(os.path.join(view, "git", "INDEX.tsv")):
+        return None
+    return cand if os.path.lexists(cand) else None
 
 
 def _view_for_pool_path(rp: str) -> str | None:
@@ -433,12 +436,34 @@ def _linked_trees(d: str) -> list[str]:
             if os.path.isdir(os.path.join(d, n))]
 
 
+def _view_root_entries(view: str) -> list[str]:
+    """What a search of a whole view covers, matching a per-patch mount root:
+    git/'s pool trees, symlinked dirs such as deps -> ../../deps resolved,
+    real entries (meta/) as-is. by-component/ and by-repo/ only alias git/."""
+    try:
+        names = sorted(os.listdir(view))
+    except OSError:
+        return []
+    out: list[str] = []
+    for n in names:
+        p = os.path.join(view, n)
+        if n == "git":
+            out += _linked_trees(p)
+        elif n in ("by-component", "by-repo"):
+            continue
+        elif os.path.islink(p):
+            out.append(os.path.realpath(p))
+        else:
+            out.append(p)
+    return out
+
+
 def _rg_roots(roots: list[str]) -> list[str]:
     """ripgrep does not follow symlinks, and inside a per-minor casket every
     tree is reached through one: a view's git/<dir>, by-component/<name> and
     by-repo/<repo> all link into the pool. Replace such a root by the pool
-    trees it links to (plus meta/ for a whole view; the pool git/ for by-ocp/
-    itself). Duplicates go, so a minor's views search each tree once."""
+    trees it links to (a whole view: see _view_root_entries; by-ocp/ itself:
+    the pool git/). Duplicates go, so a minor's views search each tree once."""
     out: list[str] = []
     for r in roots:
         m = _VIEW_RE.search(r)
@@ -449,8 +474,7 @@ def _rg_roots(roots: list[str]) -> list[str]:
         elif m.group(2):                          # .../by-ocp/<p>/{git,by-component,by-repo}
             out += _linked_trees(r)
         else:                                     # .../by-ocp/<p>
-            out += _linked_trees(os.path.join(r, "git"))
-            out.append(os.path.join(r, "meta"))
+            out += _view_root_entries(r)
     return list(dict.fromkeys(out))
 
 

@@ -139,6 +139,21 @@ def test_permalink_on_a_shadowed_legacy_path(srv):
     assert be._view_for_shadowed(str(srv / "sources-ocp4.20-operators" / "x")) is None
 
 
+def test_half_built_view_does_not_capture_legacy_paths(srv):
+    """by-ocp/<p>/ without git/INDEX.tsv is no view: list_mounts keeps the
+    legacy mount, so its paths must stay on it."""
+    m = srv / "sources-ocp4.20"
+    (m / "by-ocp" / "4.20.50" / "git" / "x-abc1234").mkdir(parents=True)
+    legacy = srv / "sources-ocp4.20.50" / "git" / "x-abc1234"
+    legacy.mkdir(parents=True)
+    (srv / "sources-ocp4.20.50" / "git" / "INDEX.tsv").write_text(
+        f"dir\trepo\tref\tversion\tcomponents\nx-abc1234\t{REPO}\t{OLD}\t\tx\n")
+    (legacy / "f.go").write_text("package x\n")
+    assert be._view_for_shadowed(str(legacy / "f.go")) is None
+    r = be.permalink(str(legacy / "f.go"))
+    assert r["mount"] == "sources-ocp4.20.50" and r["ref"] == OLD
+
+
 def test_non_numeric_view_names_are_not_patches(srv):
     v = srv / "sources-ocp4.20" / "by-ocp" / "4.20.0-rc.0" / "git"
     v.mkdir(parents=True)
@@ -169,6 +184,11 @@ def test_rg_roots_expand_views_into_pool_trees(srv):
     m = srv / "sources-ocp4.20"
     v27, v46 = m / "by-ocp" / "4.20.27", m / "by-ocp" / "4.20.46"
     assert be._rg_roots([str(v27)]) == [str(m / "git" / "etcd-aaaaaaa"), str(v27 / "meta")]
+    # deps -> ../../deps is searched like a per-patch root's deps/
+    (m / "deps" / "go").mkdir(parents=True)
+    (v27 / "deps").symlink_to("../../deps")
+    assert be._rg_roots([str(v27)]) == [str(m / "deps"), str(m / "git" / "etcd-aaaaaaa"),
+                                         str(v27 / "meta")]
     assert be._rg_roots([str(v46 / "git")]) == [str(m / "git" / "etcd-bbbbbbb")]
     assert be._rg_roots(["/srv/sources-ocp4.20-operators"]) == ["/srv/sources-ocp4.20-operators"]
     # a minor's views share a tree -> searched once
@@ -180,7 +200,9 @@ def test_rg_roots_expand_views_into_pool_trees(srv):
 def test_rg_roots_view_without_git(srv):
     v = srv / "sources-ocp4.20" / "by-ocp" / "4.20.99"
     v.mkdir()
-    assert be._rg_roots([str(v)]) == [str(v / "meta")]
+    assert be._rg_roots([str(v)]) == []
+    assert be._rg_roots([str(v.parent / "4.20.98")]) == []        # no such view
+    assert be._rg_roots([str(v / "by-component")]) == []           # no such subdir
 
 
 def test_rg_roots_other_view_subdirs(srv):

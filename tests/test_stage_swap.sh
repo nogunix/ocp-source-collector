@@ -210,6 +210,12 @@ check "per-minor: a view wins over the legacy mount of the same patch" \
       '[ "$(readlink "$SRV/opengrok-src/ocp-4.21.2/etcd")" = "$M/git/etcd-222222222222" ]'
 check "per-minor: component links the pool tree directly, not the view link" \
       '[ ! -L "$(readlink "$SRV/opengrok-src/ocp-4.21.2/etcd")" ]'
+# /srv reached through an alias: the link must stay under SRV_ROOT, the only
+# path the OpenGrok container has (readlink -f would canonicalize it away).
+ln -s "$SRV" "$T/srv-alias"
+SRV_REAL="$SRV"; SRV="$T/srv-alias"; sleep 1; run_stage; rc=$?; SRV="$SRV_REAL"
+check "per-minor: only the view hop is resolved, not the SRV_ROOT alias" \
+      '[ "$rc" -eq 0 ] && [ "$(readlink "$T/srv-alias/opengrok-src/ocp-4.21.2/etcd")" = "$T/srv-alias/sources-ocp4.21/git/etcd-222222222222" ]'
 check "per-minor: keep-patches still caps the views" '[ ! -e "$SRV/opengrok-src/ocp-4.21.1" ]'
 check "per-minor: the minor root is not a project" '[ ! -e "$SRV/opengrok-src/ocp-4.21" ]'
 printf '4.21\nkeep-patches: 0\n' > "$CFG/opengrok-minors.txt"
