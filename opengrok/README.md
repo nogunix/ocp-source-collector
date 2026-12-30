@@ -15,6 +15,8 @@ podman as-is (no custom build required).
 /srv/opengrok-src/          clean symlink tree (real dir; each project is a symlink
                             into the current generation under /srv/opengrok-src.gen/)
   ├── ocp-<ver>/<comp>       -> /srv/sources-ocp<ver>/git/<comp>-<sha>              (A x9: 4.14-4.22)
+  │                             or /srv/sources-ocp<minor>/git/<comp>-<sha>           (A per-minor casket: one project
+  │                                                                                    per by-ocp/<ver>/ view, issue #40)
   ├── operators-<minor>/..   -> /srv/sources-ocp<minor>-operators/git/..            (B x8+)
   ├── certified-<minor>/..   -> /srv/sources-ocp<minor>-certified-operators/git/..  (certified x9)
   ├── community-<minor>/..   -> /srv/sources-ocp<minor>-community-operators/git/..  (community x9)

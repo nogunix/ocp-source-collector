@@ -198,8 +198,12 @@ def collect(index_paths: list[str]) -> list[tuple[str, ...]]:
 
 
 def main() -> int:
+    # The last glob is the per-minor Phase A casket's by-ocp/<patch>/ views
+    # (issue #40); its label "sources-ocp4.20/by-ocp/4.20.46" keeps Phase A's
+    # legacy candidate chain, like a per-patch mount.
     idx = sorted(glob.glob(f"{SRV}/sources-*/git/INDEX.tsv")
-                 + glob.glob(f"{SRV}/sources-*/*/git/INDEX.tsv"))
+                 + glob.glob(f"{SRV}/sources-*/*/git/INDEX.tsv")
+                 + glob.glob(f"{SRV}/sources-*/by-ocp/*/git/INDEX.tsv"))
     rows = collect(idx)
     # No caskets mounted yields no rows. Replacing a good manifest with an
     # empty one would make the checker report "0 rows, all ok" -- a silent

@@ -101,27 +101,47 @@ def scan_unit(unit_dir: str):
     return rows
 
 
+def _byrepo_rels(unit_dir: str) -> list[str]:
+    """by-repo/ dirs relative to the unit, preferred first. A per-minor Phase
+    A casket (issue #40) has none at its root -- its pooled git/ is what
+    scan_unit walks -- so every complete view's by-ocp/<patch>/by-repo stands
+    in, newest patch first: a repo only an older patch carries still counts."""
+    byocp = os.path.join(unit_dir, "by-ocp")
+    if not (os.path.isdir(os.path.join(unit_dir, "git")) and os.path.isdir(byocp)):
+        return ["by-repo"]
+    views = [v for v in os.listdir(byocp)
+             if re.fullmatch(r"\d+\.\d+\.\d+", v)
+             and os.path.isfile(os.path.join(byocp, v, "git", "INDEX.tsv"))]
+    views.sort(key=lambda v: [int(x) for x in v.split(".")], reverse=True)
+    return [f"by-ocp/{v}/by-repo" for v in views]
+
+
 def build_repo_index(units) -> dict[str, list[tuple[str, str, str]]]:
-    """repo basename -> [(minor, mount, tree dir)] from every unit's by-repo/.
-    This is what lets an empty dir point at the casket that does have the code
-    (usually Phase A, at the exact payload commit)."""
+    """repo basename -> [(minor, mount, path under the mount)] from every
+    unit's by-repo/. This is what lets an empty dir point at the casket that
+    does have the code (usually Phase A, at the exact payload commit). One
+    entry per (mount, repo): the first by-repo/ that has it."""
     index: dict[str, list[tuple[str, str, str]]] = {}
     for mount_name, _label, unit_dir in units:
-        byrepo = os.path.join(unit_dir, "by-repo")
-        try:
-            aliases = os.listdir(byrepo)
-        except OSError:
-            continue
-        for alias in aliases:
-            index.setdefault(alias.lower(), []).append(
-                (unit_minor(mount_name), mount_name, alias))
+        seen: set[str] = set()
+        for rel in _byrepo_rels(unit_dir):
+            try:
+                aliases = os.listdir(os.path.join(unit_dir, rel))
+            except OSError:
+                continue
+            for alias in aliases:
+                if alias.lower() in seen:
+                    continue
+                seen.add(alias.lower())
+                index.setdefault(alias.lower(), []).append(
+                    (unit_minor(mount_name), mount_name, f"{rel}/{alias}"))
     return index
 
 
 def pick_elsewhere(slug: str, minor: str, index) -> str:
     """Where the same repo is already collected. Same minor wins; a payload
-    mount (sources-ocp<x.y.z>) wins over another catalog, because that copy is
-    pinned to the release's own commit."""
+    mount (sources-ocp<x.y.z>, or the per-minor sources-ocp<x.y>) wins over
+    another catalog, because that copy is pinned to the release's own commit."""
     if not slug:
         return ""
     hits = index.get(slug.rsplit("/", 1)[-1].lower(), [])
@@ -130,11 +150,11 @@ def pick_elsewhere(slug: str, minor: str, index) -> str:
 
     def rank(h):
         h_minor, mount, _alias = h
-        payload = bool(re.fullmatch(r"sources-ocp\d+\.\d+\.\d+", mount))
+        payload = bool(re.fullmatch(r"sources-ocp\d+\.\d+(\.\d+)?", mount))
         return (h_minor != minor, not payload, mount)
 
-    _minor, mount, alias = sorted(hits, key=rank)[0]
-    return f"{mount}:by-repo/{alias}"   # directly listable: ls /srv/<mount>/by-repo/<alias>
+    _minor, mount, rel = sorted(hits, key=rank)[0]
+    return f"{mount}:{rel}"   # directly listable: ls /srv/<mount>/<rel>
 
 
 def main() -> int:
