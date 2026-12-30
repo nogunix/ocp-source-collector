@@ -129,6 +129,26 @@ def test_list_dir_contents(tmp_path, monkeypatch):
     assert types["file.txt"] == "file"
 
 
+def test_list_dir_srv_lists_only_casket_mounts(tmp_path, monkeypatch):
+    srv = _setup_srv(tmp_path, monkeypatch)
+    (srv / "sources-ocp4.20").mkdir()
+    (srv / "sources-ocp-srpms").mkdir()
+    (srv / "opengrok").mkdir()
+    (srv / "notes.txt").write_text("x")
+    result = be.list_dir(str(srv) + "/")
+    assert result["path"] == str(srv)
+    assert [e["name"] for e in result["entries"]] == ["sources-ocp-srpms", "sources-ocp4.20"]
+    # ...but nothing outside sources-* is reachable through it
+    with pytest.raises(ValueError, match="outside casket roots"):
+        be.list_dir(str(srv / "opengrok"))
+
+
+def test_grep_rejects_srv_root(tmp_path, monkeypatch):
+    srv = _setup_srv(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="outside casket roots"):
+        be.grep("x", str(srv))
+
+
 def test_list_dir_not_a_directory(tmp_path, monkeypatch):
     srv = _setup_srv(tmp_path, monkeypatch)
     mount = srv / "sources-ocp4.20.22"

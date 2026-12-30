@@ -156,16 +156,24 @@ def extract(blob, dest, strip, url):
 def acquire(dep, store, cache):
     """Download (cached) + extract one dep into the shared store."""
     eco, name, version, url, dest, strip = dep
-    target = os.path.join(store, dest)
-    if os.path.isdir(target):
-        return dest, "ok", ""
+    # Both checks run before dest touches the filesystem: join(store, "") is the
+    # store itself, which isdir() calls "ok" and main() would then hardlink
+    # whole into deps/.
     if not dest or not url:
         # non-github git dep, or a source string we don't know how to fetch
         return dest, "unsupported", url
+    if not deplib.safe_dest(dest):
+        # dest comes from lockfile text; a "../" name would extract and link
+        # outside the store and the stage. Reported in DEPS.tsv, never fetched.
+        return dest, "unsafe-dest", url
+    target = os.path.join(store, dest)
+    if os.path.isdir(target):
+        return dest, "ok", ""
     kind = "sdist"
     try:
         if eco == "pypi" and url == "pypi-api":
             url, kind = pypi_sdist_url(name, version)
+        # safe_dest() above makes this one plain filename inside the cache
         cache_key = dest.replace("/", "_") + (".zip" if strip == "go" else ".tar.gz")
         cpath = os.path.join(cache, cache_key)
         if os.path.exists(cpath):

@@ -69,9 +69,18 @@ read_units() {
 phase_a_rpm_fingerprint() {
     # sha256 of "<minor>:<patch>" pairs across config/phase-a-rpm-minors.txt --
     # a proxy for "the rhel-coreos image probably moved too" (see header).
-    local pairs=()
+    #
+    # All-or-nothing: if any minor's patch cannot be fetched, print nothing and
+    # return non-zero. Hashing "<minor>:" instead would yield a fingerprint that
+    # differs from the registry's, turning a network blip into "a-rpm STALE"
+    # (casket-check) / "manual-needed" (casket-auto-update) instead of
+    # UNREACHABLE. Emptiness of the output is tested, not fetch_patch's exit
+    # status, which is only meaningful under pipefail.
+    local pairs=() minor patch
     while IFS= read -r minor; do
-        pairs+=("${minor}:$(fetch_patch "$minor")")
+        patch=$(fetch_patch "$minor")
+        [[ -n "$patch" ]] || return 1
+        pairs+=("${minor}:${patch}")
     done < <(read_units "$CONFIG_DIR/phase-a-rpm-minors.txt")
     printf '%s\n' "${pairs[@]}" | sort | sha256sum | awk '{print $1}'
 }

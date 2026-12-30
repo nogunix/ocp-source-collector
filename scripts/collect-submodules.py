@@ -21,17 +21,20 @@ Fills, for every empty submodule dir it can resolve:
   <stage>/meta/SUBMODULES.tsv            component | path | url | ref | exact | status
   <stage>/meta/SUBMODULES-uncovered.txt  every submodule that did NOT land, named
 
-Archives cache in <store>/../submodule-cache and extract once into a shared
-store (default $CASKET_WORK/submodule-store); staging is hardlinks, so the
+Pinned-commit archives cache in <store>/../submodule-cache and extract once
+into a shared store (default $CASKET_WORK/submodule-store); branch heads are
+refetched every run into a content-addressed store dir. Staging is hardlinks, so the
 store MUST be on the same filesystem as the stage or the links degrade to full
 copies -- the same cross-filesystem trap as $CASKET_DEP_STORE.
 """
 import argparse
 import concurrent.futures as cf
+import hashlib
 import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -119,6 +122,37 @@ def gitlinks(slug, ref, token):
         return {}
 
 
+def _drop_unsafe(member, path):
+    """tarfile "data" filter, but an unsafe member is skipped, not fatal.
+
+    The stock filter raises on the first link pointing outside the target
+    (`testdata/null -> /dev/null`, `docs/LICENSE -> ../../LICENSE`), which
+    would abort the whole submodule and leave its dir empty. Dropping just
+    that member keeps the source and still blocks the write-through attack:
+    with `x -> /home/u/.ssh` dropped, `x/authorized_keys` lands in a real x/.
+    """
+    try:
+        return tarfile.data_filter(member, path)
+    except tarfile.FilterError as exc:
+        log(f"  ! skipping unsafe archive member {member.name}: "
+            f"{type(exc).__name__}")
+        return None
+
+
+def archive_commit(blob):
+    """Commit sha `git archive` records in the pax global header, or "".
+
+    GitHub's codeload archives carry it, so a branch-head download can be
+    stored under the commit it actually is instead of the moving branch name.
+    """
+    try:
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tf:
+            sha = tf.pax_headers.get("comment", "")
+    except (tarfile.TarError, OSError, EOFError):
+        return ""
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+
+
 def extract(blob, target):
     """Unpack a codeload archive, stripping its single top-level dir."""
     tmp = target + ".partial"
@@ -135,7 +169,11 @@ def extract(blob, target):
             if m.name.startswith("/") or ".." in m.name.split("/"):
                 continue
             members.append(m)
-        tf.extractall(tmp, members=members)
+        # The name check above does not cover link members: `x -> /home/u/.ssh`
+        # followed by `x/authorized_keys` writes through the symlink. The
+        # "data" filter rules (no links out of tmp, no device nodes or setuid
+        # bits) apply per member; see _drop_unsafe.
+        tf.extractall(tmp, members=members, filter=_drop_unsafe)
     shutil.rmtree(target, ignore_errors=True)
     os.replace(tmp, target)
 
@@ -147,10 +185,31 @@ def store_dir(pin):
 
 
 def acquire(pin, store, cache):
-    """Fetch + extract one submodule into the shared store. Never raises."""
+    """Fetch + extract one submodule into the shared store. Never raises.
+
+    Returns (store dir name, status); callers must link from the returned dir,
+    which for a branch head is the resolved commit's dir, not store_dir(pin).
+    """
     dest = store_dir(pin)
     target = os.path.join(store, dest)
     try:
+        if not pin.exact:
+            # A branch head moves, so <slug>@<branch> is not a cache key: reusing
+            # it would ship the first head ever fetched while SUBMODULES.tsv
+            # presents it as current. Always fetch, then store it under the
+            # commit the archive says it is -- the same <slug>@<sha> dir an
+            # exact pin of that commit uses, so the store grows only per commit
+            # (as it already does for exact pins), never per download. An
+            # archive without the header falls back to a content hash.
+            blob = fetch(pin.url)
+            commit = archive_commit(blob)
+            slug_dir = pin.slug.replace("/", "_")
+            dest = (f"{slug_dir}@{commit}" if commit
+                    else f"{dest}@{hashlib.sha256(blob).hexdigest()[:16]}")
+            target = os.path.join(store, dest)
+            if not (os.path.isdir(target) and os.listdir(target)):
+                extract(blob, target)
+            return dest, "ok"
         if os.path.isdir(target) and os.listdir(target):
             return dest, "ok-cached"
         cpath = os.path.join(cache, dest + ".tar.gz")
@@ -264,7 +323,10 @@ def main():
 
     # ---- walk in rounds: a submodule can itself have submodules, so each
     # round re-scans only what the previous round just filled (cap: --max-depth)
-    all_todo, bad, seen, status = [], [], {}, {}
+    all_todo, bad, seen, status, dests = [], [], {}, {}, {}
+    # (comp, rel) -> status for a row whose archive landed in the store but was
+    # NOT linked into the stage; status{} is per slug@ref and would say ok.
+    row_fail = {}
     refs = parent_refs(stage)
     # dir on disk -> (owner slug, ref) whose tree object holds its gitlinks
     frontier = []
@@ -305,8 +367,9 @@ def main():
                 futs = {ex.submit(acquire, pin, store, cache): key
                         for key, pin in uniq.items()}
                 for i, fut in enumerate(cf.as_completed(futs), 1):
-                    _dest, st = fut.result()
+                    dest, st = fut.result()
                     status[futs[fut]] = st
+                    dests[futs[fut]] = dest
                     if i % 50 == 0:
                         log(f"  {i}/{len(uniq)}")
             ok = sum(1 for k in uniq if status.get(k, "").startswith("ok"))
@@ -319,10 +382,19 @@ def main():
             if not status.get(key, "").startswith("ok"):
                 continue
             dst = os.path.join(out, "git", comp, rel)
+            # plan_submodules already rejects `..` paths, but a symlink inside
+            # the collected tree (lnk -> /home/user) would still redirect the
+            # hardlinks, so check where dst really lands.
+            root = os.path.realpath(os.path.join(out, "git", comp))
+            if os.path.commonpath([root, os.path.realpath(dst)]) != root:
+                bad.append((comp, rel, pin.url, "unsafe-path"))
+                row_fail[(comp, rel)] = "unsafe-path"
+                continue
             try:
-                link_tree(os.path.join(store, store_dir(pin)), dst)
+                link_tree(os.path.join(store, dests[key]), dst)
             except Exception as exc:          # noqa: BLE001
                 bad.append((comp, rel, pin.url, f"link-failed:{type(exc).__name__}"))
+                row_fail[(comp, rel)] = f"link-failed:{type(exc).__name__}"
                 continue
             # a filled submodule may carry submodules of its own
             frontier.append((dst, comp, rel, pin.slug, pin.ref))
@@ -331,8 +403,10 @@ def main():
     if not all_todo and not bad:
         log("no unexpanded submodules found")
         return 0
-    landed = sum(1 for _c, _r, p in all_todo
-                 if status.get(f"{p.slug}@{p.ref}", "").startswith("ok"))
+    def row_status(comp, rel, pin):
+        return row_fail.get((comp, rel)) or status.get(f"{pin.slug}@{pin.ref}", "unresolved")
+
+    landed = sum(1 for c, r, p in all_todo if row_status(c, r, p).startswith("ok"))
     log(f"filled {landed}/{len(all_todo)} submodule dirs")
 
     # ---- meta/SUBMODULES.tsv + uncovered (report landed AND missing, always)
@@ -342,10 +416,9 @@ def main():
         f.write("# component\tpath\trepo\tref\texact\tstatus\n")
         for comp, rel, pin in sorted(all_todo, key=lambda r: (r[0], r[1])):
             f.write(f"{comp}\t{rel}\t{pin.slug}\t{pin.ref}\t"
-                    f"{1 if pin.exact else 0}\t"
-                    f"{status.get(f'{pin.slug}@{pin.ref}', 'unresolved')}\n")
+                    f"{1 if pin.exact else 0}\t{row_status(comp, rel, pin)}\n")
     missing = [(c, r, p) for c, r, p in all_todo
-               if not status.get(f"{p.slug}@{p.ref}", "").startswith("ok")]
+               if not row_status(c, r, p).startswith("ok")]
     unc = os.path.join(meta, "SUBMODULES-uncovered.txt")
     if missing or bad:
         with open(unc, "w") as f:
@@ -353,10 +426,12 @@ def main():
                     f"({len(missing)}/{len(all_todo)})\n")
             for comp, rel, pin in sorted(missing, key=lambda r: (r[0], r[1])):
                 f.write(f"{comp}\t{rel}\t{pin.slug}\t{pin.ref}\t"
-                        f"{status.get(f'{pin.slug}@{pin.ref}', 'unresolved')}\n")
+                        f"{row_status(comp, rel, pin)}\n")
             f.write(f"\n# submodules with no fetchable GitHub source ({len(bad)})\n"
                     "# not-github: the submodule lives elsewhere (gitlab etc)\n"
-                    "# no-pinned-commit: no mode-160000 entry and no branch to fall back to\n")
+                    "# no-pinned-commit: no mode-160000 entry and no branch to fall back to\n"
+                    "# unsafe-path: submodule path is empty, absolute, has ./.. "
+                    "segments, or resolves outside the component tree\n")
             for row in sorted(set(bad)):
                 f.write("\t".join(row) + "\n")
     elif os.path.exists(unc):

@@ -189,6 +189,12 @@ while IFS= read -r phase; do
         a-rpm)
             # Check-only: never auto-build (collect + merge are manual steps).
             current=$(phase_a_rpm_fingerprint)
+            # Empty = a minor's patch could not be fetched. Without this it fell
+            # through to "fresh" (and before that, hashed "<minor>:" into a
+            # bogus manual-needed).
+            if [[ -z "$current" ]]; then
+                note a-rpm all UNREACHABLE "fingerprint fetch failed"; FAIL=1; continue
+            fi
             live=$(registry_fp a-rpm all live)
             if [[ -n "$current" && "$current" != "$live" ]]; then
                 note a-rpm all manual-needed "run the A-rpm pipeline by hand (docs/a-rpm-collection.md)"

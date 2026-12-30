@@ -204,6 +204,18 @@ build_b() {
     reclaim "$CASKET_WORK/phase-b/$UNIT/50-out"
 }
 
+# skip_operand_product <pkg> <reason> — leave <pkg> out of this minor's
+# layered casket. combine.sh takes every product that has a 50-out/stage on
+# disk, so a stage left behind by an earlier build (one that died after
+# packaging, before reclaim) would otherwise ship under THIS build's catalog
+# fingerprint although nothing in this run produced it. Removing it here keeps
+# "combined" == "built or cache-restored in this run". Dry-run deletes nothing.
+skip_operand_product() {
+    log "skipping $1 for $UNIT ($2)"
+    (( APPLY )) || return 0
+    rm -rf "$CASKET_WORK/phase-b-operand/$1/$UNIT/50-out"
+}
+
 build_b_operand() {
     local digest mount_path pkg infix
     digest="$(fetch_catalog_digest "$UNIT")"
@@ -217,7 +229,7 @@ build_b_operand() {
         # CSV can lack relatedImages (images.tsv empty -> fetch-source dies),
         # or none of its operand images resolve to a public source.
         if ! run "$SCRIPT_DIR/phase-b-operand-discover.sh" -p "$pkg" -v "$UNIT" -a "$ARCH"; then
-            log "skipping $pkg for $UNIT (discover failed — not in this catalog?)"
+            skip_operand_product "$pkg" "discover failed — not in this catalog?"
             continue
         fi
         # Unchanged head bundle + unchanged code => the stage is the one we
@@ -232,7 +244,7 @@ build_b_operand() {
             fi
         fi
         if ! run "$SCRIPT_DIR/phase-b-operand-fetch-source.sh" -p "$pkg" -v "$UNIT" --jobs "$JOBS"; then
-            log "skipping $pkg for $UNIT (fetch-source failed — no operand images?)"
+            skip_operand_product "$pkg" "fetch-source failed — no operand images?"
             continue
         fi
         # OSC: the podvm payload's guest-components/kata sources are pinned in
@@ -241,7 +253,7 @@ build_b_operand() {
             run "$SCRIPT_DIR/phase-b-operand-osc-extras.sh" -p "$pkg" -v "$UNIT"
         fi
         if ! run "$SCRIPT_DIR/phase-b-operand-package.sh"  -p "$pkg" -v "$UNIT" -i "$infix" --stage-only; then
-            log "skipping $pkg for $UNIT (package failed)"
+            skip_operand_product "$pkg" "package failed"
             continue
         fi
         if (( APPLY )); then
@@ -285,7 +297,8 @@ build_a_rpm() {
     log "phase a-rpm:   (collect + merge are separate; see docs/a-rpm-collection.md)"
     run "$SCRIPT_DIR/phase-a-rpm-package.sh" -o "$OUT_DIR" --artifact-out "$ARTIFACT_FILE"
     (( APPLY )) || return 0
-    fingerprint="$(phase_a_rpm_fingerprint)"
+    fingerprint="$(phase_a_rpm_fingerprint)" \
+        || die "a-rpm fingerprint unreachable (update graph and mirror both failed for a minor); artifact built but not registered"
     mount_path="$(mount_path_for a-rpm all)"
     register "$fingerprint" "$(artifact_path_from "$ARTIFACT_FILE" \
         "$OUT_DIR/casket-$(date -u +%Y%m%d)-ocp-srpms.$(casket_ext)")" "$mount_path"

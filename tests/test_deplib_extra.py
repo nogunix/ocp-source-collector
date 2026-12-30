@@ -5,6 +5,7 @@ Network-free: all resolvers are pure functions.
 Run: pytest tests/test_deplib_extra.py
 """
 import importlib.util
+import json
 import os
 import pathlib
 
@@ -381,3 +382,39 @@ class TestGoSumKeepsHighestVersion:
                 "golang.org/x/net v0.40.0 h1:ccc=\n")
         deps = deplib.resolve_go_sum(text)
         assert [(d[1], d[2]) for d in deps] == [("golang.org/x/net", "v0.40.0")]
+
+
+# --------------------------------------------------------------- safe_dest
+class TestSafeDest:
+    @pytest.mark.parametrize("dest", [
+        "npm/lodash@4.17.21",
+        "npm/@babel/core@7.24.0",                     # scoped: one extra slash
+        "go/github.com/Azure/go-autorest@v14.2.0+incompatible",
+        "go/gopkg.in/yaml.v3@v3.0.1",                 # dots inside a segment
+        "crates/rustls-0.23.40",
+        "pypi/ruamel.yaml-0.18.6",
+        "npm/..foo@1.0",                              # '..' prefix, not a segment
+        "npm/foo@https://example.com/foo-1.0.tgz",    # v1 lock: version is a URL
+        "npm//x@1.0",                                 # empty segments are harmless
+        "npm/x@1.0/",
+    ])
+    def test_legit(self, dest):
+        assert deplib.safe_dest(dest)
+
+    @pytest.mark.parametrize("dest", [
+        "",
+        "/tmp/x",
+        "npm/../../../../tmp/x@1.0",
+        "npm/./x@1.0",
+        "..",
+        "npm/x\0@1.0",
+    ])
+    def test_rejected(self, dest):
+        assert not deplib.safe_dest(dest)
+
+    def test_traversal_from_package_lock(self):
+        # the shape the review found: a lockfile key that walks out of deps/
+        lock = json.dumps({"packages": {"node_modules/../../../../tmp/x": {
+            "version": "1.0", "resolved": "https://evil.example/x.tgz"}}})
+        (dep,) = deplib.resolve_npm_lock(lock)
+        assert not deplib.safe_dest(dep[4])

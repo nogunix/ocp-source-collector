@@ -1,6 +1,6 @@
 #!/bin/bash
-# Tests for read_units(), latest_patch_in_graph() and fetch_patch() in
-# scripts/lib-fingerprint.sh (network-free: curl is stubbed).
+# Tests for read_units(), latest_patch_in_graph(), fetch_patch() and
+# phase_a_rpm_fingerprint() in scripts/lib-fingerprint.sh (network-free: curl is stubbed).
 #
 # Run: bash tests/test_fingerprint.sh   (exit 0 = pass)
 set -uo pipefail
@@ -111,6 +111,32 @@ got=$(set -o pipefail; fetch_patch 5.0); rc=$?
 eq "fetch_patch: both down -> empty" "" "$got"
 if (( rc != 0 )); then pass "fetch_patch: both down -> non-zero (callers' '|| continue')"
 else bad "fetch_patch: both down -> non-zero (callers' '|| continue')"; fi
+
+# --- phase_a_rpm_fingerprint: all-or-nothing ----------------------------------
+# A failed fetch for one minor must yield empty + non-zero (-> UNREACHABLE),
+# never a hash over "<minor>:" (-> a false STALE / manual-needed).
+mkdir -p "$TMP/cfg"
+printf '4.21\n4.22\n' > "$TMP/cfg/phase-a-rpm-minors.txt"
+SAVED_CONFIG_DIR="$CONFIG_DIR"; CONFIG_DIR="$TMP/cfg"
+
+GRAPH_BODY='{"nodes":[{"version":"4.21.5"},{"version":"4.22.22"}]}' MIRROR_BODY=FAIL
+want=$(printf '4.21:4.21.5\n4.22:4.22.22\n' | sha256sum | awk '{print $1}')
+got=$(phase_a_rpm_fingerprint); rc=$?
+eq "a-rpm fingerprint: all minors reachable -> sha256 of pairs" "$want" "$got"
+eq "a-rpm fingerprint: all minors reachable -> rc 0" "0" "$rc"
+
+# graph knows only 4.22, mirror is down: 4.21 cannot be resolved
+GRAPH_BODY='{"nodes":[{"version":"4.22.22"}]}' MIRROR_BODY=FAIL
+got=$(phase_a_rpm_fingerprint); rc=$?
+eq "a-rpm fingerprint: one minor unreachable -> empty" "" "$got"
+if (( rc != 0 )); then pass "a-rpm fingerprint: one minor unreachable -> non-zero"
+else bad "a-rpm fingerprint: one minor unreachable -> non-zero"; fi
+
+# same failure under set -e (casket-build.sh's context): the assignment aborts
+( set -e; fp=$(phase_a_rpm_fingerprint); echo "reached:$fp" ) > "$TMP/sete.out" 2>&1
+eq "a-rpm fingerprint: failure aborts a set -e caller" "" "$(cat "$TMP/sete.out")"
+
+CONFIG_DIR="$SAVED_CONFIG_DIR"
 unset -f curl
 
 if (( fail )); then

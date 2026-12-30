@@ -38,6 +38,22 @@ def _dep(eco, name, version, url, dest, strip):
     return (eco, name, version, url, dest, strip)
 
 
+def safe_dest(dest):
+    """True when dest stays under the directory it is joined onto.
+
+    dest is built from lockfile text (an npm package-lock key, a go.sum module
+    path), and the fetcher joins it onto the shared store and the stage's deps/
+    -- so a lockfile entry named "../../../tmp/x" would extract and hardlink
+    outside both. Legit dests have slashes ("npm/@scope/pkg@1.0", go module
+    paths) but never an absolute path or a '.'/'..' segment. Empty segments are
+    harmless (os.path.join collapses nothing upward) and do occur: an npm v1
+    lockfile can pin a version to a tarball URL, giving "npm/foo@https://...".
+    """
+    if not dest or dest.startswith("/") or "\0" in dest:
+        return False
+    return all(seg not in (".", "..") for seg in dest.split("/"))
+
+
 # --------------------------------------------------------------------- rust
 def _field(block, key):
     m = re.search(r'^%s = "(.*)"$' % key, block, re.M)

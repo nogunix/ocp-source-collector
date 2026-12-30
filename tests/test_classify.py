@@ -61,10 +61,16 @@ def test_safe_path_rejects_outside_path(monkeypatch):
         be.safe_path("/etc/passwd")
 
 
-def test_safe_path_accepts_srv_itself(tmp_path, monkeypatch):
+def test_safe_path_rejects_srv_itself(tmp_path, monkeypatch):
+    """/srv holds non-casket data too; grep/read must not root there."""
+    import pytest
     monkeypatch.setattr(be, "SRV", str(tmp_path))
     monkeypatch.setattr(be, "ROOT_PREFIX", str(tmp_path) + "/sources-")
-    assert be.safe_path(str(tmp_path)) == str(tmp_path.resolve())
+    with pytest.raises(ValueError, match="outside casket roots"):
+        be.safe_path(str(tmp_path))
+    (tmp_path / "opengrok").mkdir()
+    with pytest.raises(ValueError, match="outside casket roots"):
+        be.safe_path(str(tmp_path / "opengrok"))
 
 
 def test_safe_path_rejects_traversal(tmp_path, monkeypatch):
