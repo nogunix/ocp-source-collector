@@ -148,18 +148,46 @@ casket_ext() {
     esac
 }
 
+# refuse_existing_output <path> — die if a packager's dated output already
+# exists. A second build of a unit on the same UTC day gets the same name, most
+# likely the live or staged casket. Overwriting it would leave two registry
+# entries on one artifact_path (casket-cleanup would later delete the live
+# casket as the retired one's file); moving it aside would leave the entry
+# that references it pointing at nothing. casket_mkfs writes through a
+# .partial name, so a failed build never leaves a file here.
+refuse_existing_output() {
+    [[ -e "$1" ]] || return 0
+    die "$1 already exists: today's build of this unit, probably the live or staged casket. Do not move or delete it (a registry entry may point at it); build into another directory (-o DIR / casket-build.sh --outdir DIR) or wait for the next UTC day. If no entry references it (scripts/registry.py list), it is a leftover and can be removed."
+}
+
 # casket_mkfs <stage_dir> <output_path> [extra squashfs flags...]
 # Builds a casket image from <stage_dir>. Extra flags are passed to mksquashfs
 # only (erofs ignores them). Both tools get -all-root (or --all-root).
+# The image is written to <output_path>.partial and renamed into place only on
+# success, so a failed or killed build never leaves a truncated file under the
+# final name (refuse_existing_output would then block every retry that day).
 casket_mkfs() {
-    local stage="$1" out="$2"
+    local stage="$1" out="$2" tmp
     shift 2
-    rm -f "$out"
+    tmp="$out.partial"
     mkdir -p "$(dirname "$out")"
+    rm -f "$tmp"
+    # `if !` so a failure reaches the cleanup even under the callers' set -e.
+    if ! _casket_mkfs_image "$stage" "$tmp" "$@"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    mv -f "$tmp" "$out"
+}
+
+# _casket_mkfs_image <stage_dir> <image_path> [extra squashfs flags...]
+_casket_mkfs_image() {
+    local stage="$1" tmp="$2"
+    shift 2
     case "$CASKET_FORMAT" in
         sqfs)
             require_cmd mksquashfs
-            mksquashfs "$stage" "$out" \
+            mksquashfs "$stage" "$tmp" \
                 -comp xz "$@" \
                 -no-progress -all-root -noappend
             ;;
@@ -177,7 +205,7 @@ casket_mkfs() {
             mkfs.erofs --all-root \
                 -z zstd,level=12 -C 131072 \
                 -E dedupe,fragments,ztailpacking \
-                "$out" "$stage"
+                "$tmp" "$stage"
             ;;
         *) die "unknown CASKET_FORMAT: $CASKET_FORMAT (want sqfs or erofs)" ;;
     esac

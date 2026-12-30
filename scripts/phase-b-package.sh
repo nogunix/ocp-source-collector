@@ -45,6 +45,9 @@ STAGE="$WORK/50-out/stage"
 DATE=$(date -u +%Y%m%d)
 OUT_NAME="casket-${DATE}-ocp${MINOR}${CATALOG_SUFFIX}-operators.$(casket_ext)"
 OUT_PATH="${OUT_DIR%/}/${OUT_NAME}"
+# Same-day rebuild: never overwrite today's (likely live) casket. Checked
+# before any work; see refuse_existing_output in lib.sh.
+refuse_existing_output "$OUT_PATH"
 
 log "staging into $STAGE"
 rm -rf "$STAGE"

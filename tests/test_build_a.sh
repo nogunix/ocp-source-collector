@@ -85,6 +85,16 @@ REG="$TMP/fakereg.py" build
     && pass "an unreadable registry stops the build (not 'nothing live')" \
     || { bad "an unreadable registry stops the build (not 'nothing live')"; echo "$OUT" | sed 's/^/       /'; }
 
+echo "# same-day rebuild is caught before the fetch"
+mkdir -p "$TMP/out"
+touch "$TMP/out/casket-$(date -u +%Y%m%d)-ocp4.20.sqfs.xz"
+registry "$(entry 3 live 4.20.49 "$TMP/srv/sources-ocp4.20")"
+OUT=$(PATH="$TMP/bin:$PATH" CASKET_SRV="$TMP/srv" CASKET_WORK="$TMP" CASKET_BUILD_ENV=/dev/null \
+      CASKET_OUT="$TMP/out" REGISTRY_PY="$REGISTRY_PY" bash "$BUILD" --phase a --unit 4.20 2>&1); RC=$?
+{ (( RC == 0 )) && has "already exists; --apply would refuse to build"; } \
+    && pass "dry-run warns that today's output already exists" \
+    || { bad "dry-run warns that today's output already exists"; echo "$OUT" | sed 's/^/       /'; }
+
 if (( fail )); then
     printf '\n%d test(s) failed\n' "$fail"; exit 1
 fi

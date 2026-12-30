@@ -33,13 +33,27 @@ require_cmd python3 jq awk losetup mountpoint
 STATIC_TSV="$CONFIG_DIR/static-mounts.tsv"
 
 # --- desired state: mount_path -> artifact_path --------------------------
+# The registry is read on its own and a failure is fatal. If the read ran inside
+# the merged process substitution below, an unreadable registry would leave only
+# the static rows: WANT would still be non-empty, and every registry-managed
+# mount would fall into the "not desired" loop and get unmounted.
+# A MISSING registry is different: registry.py reads it as empty and exits 0.
+# A view-only host that uses only static-mounts.tsv legitimately has none, but
+# so does a boot where state/ isn't mounted yet or CASKET_WORK is wrong. Mount
+# the static rows either way, and never unmount on a missing registry.
+REGISTRY_FILE="$CASKET_WORK/state/registry.json"
+REGISTRY_MISSING=0
+[[ -e "$REGISTRY_FILE" ]] || { REGISTRY_MISSING=1; log "WARN: $REGISTRY_FILE does not exist; mounting static entries only and unmounting nothing"; }
+LIVE_JSON=$(python3 "$REGISTRY_PY" list --status live --json) \
+    || die "cannot read the registry (registry.py list failed); refusing to reconcile mounts"
+LIVE_ROWS=$(jq -r '.[] | select(.mount_path and .artifact_path) | "\(.artifact_path)\t\(.mount_path)"' <<<"$LIVE_JSON") \
+    || die "registry list output is not valid JSON; refusing to reconcile mounts"
 declare -A WANT
 while IFS=$'\t' read -r artifact mnt; do
     [[ -z "$artifact" || "$artifact" == \#* || -z "$mnt" ]] && continue
     WANT["$mnt"]="$artifact"
 done < <(
-    python3 "$REGISTRY_PY" list --status live --json 2>/dev/null \
-        | jq -r '.[] | select(.mount_path and .artifact_path) | "\(.artifact_path)\t\(.mount_path)"'
+    [[ -n "$LIVE_ROWS" ]] && printf '%s\n' "$LIVE_ROWS"
     [[ -f "$STATIC_TSV" ]] && grep -vE '^[[:space:]]*(#|$)' "$STATIC_TSV"
 )
 [[ ${#WANT[@]} -gt 0 ]] || die "desired state is empty (registry unreadable and no $STATIC_TSV?) — refusing to unmount everything"
@@ -56,7 +70,12 @@ while read -r dev mnt fstype _; do
     HAVE["$mnt"]="${backing:-unknown}"
 done < /proc/mounts
 
-run() { echo "+ $*"; (( APPLY )) && "$@"; }
+# `if`, not `(( APPLY )) && ...`: in a dry-run the latter returns 1, and every
+# planned MOUNT/SWAP then set fail=1 and made the dry-run exit non-zero.
+run() {
+    echo "+ $*"
+    if (( APPLY )); then "$@"; fi
+}
 
 n_ok=0 n_mount=0 n_remount=0 n_umount=0 fail=0
 for mnt in "${!WANT[@]}"; do
@@ -80,6 +99,10 @@ for mnt in "${!WANT[@]}"; do
 done
 for mnt in "${!HAVE[@]}"; do
     if [[ -z "${WANT[$mnt]:-}" ]]; then
+        if (( REGISTRY_MISSING )); then
+            echo "KEEP  $mnt (was ${HAVE[$mnt]}; not desired, but the registry is missing)"
+            continue
+        fi
         echo "UMOUNT $mnt (was ${HAVE[$mnt]}; no longer desired)"
         run umount "$mnt" || run umount -l "$mnt"
         n_umount=$((n_umount+1))

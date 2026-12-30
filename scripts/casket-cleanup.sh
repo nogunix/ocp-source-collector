@@ -66,7 +66,27 @@ deletion_json() {
         '{entry_id, id, artifact_path, retired_at, status} + {stat: $stat}' <<<"$1"
 }
 
+# active_users_of PATH — entry_ids of non-retired (staged/live) entries whose
+# artifact_path is PATH. A same-day rebuild once could overwrite a casket in
+# place, leaving a retired and a live entry on one file; deleting the retired
+# one's artifact would then delete the live casket. Fails (non-zero) when the
+# registry can't be read, so callers treat "unknown" as "in use".
+active_users_of() {
+    local rows
+    rows=$(python3 "$REGISTRY_PY" list --json) || return 1
+    jq -r --arg p "$1" '[.[] | select(.status != "retired" and .artifact_path == $p) | .entry_id | tostring] | join(",")' <<<"$rows"
+}
+
 delete_one() {   # delete_one ENTRY_ID PATH
+    local users
+    if ! users=$(active_users_of "$2"); then
+        log "WARN: registry unreadable; not deleting $2 (entry_id=$1)"
+        return 1
+    fi
+    if [[ -n "$users" ]]; then
+        log "WARN: $2 is still the artifact of non-retired entry_id(s) $users; not deleting it (entry_id=$1 kept)"
+        return 1
+    fi
     if rm -f -- "$2"; then
         log "  deleted $2"
     else
@@ -94,6 +114,12 @@ if [[ -n "$APPLY_PLAN" ]]; then
         now=$(deletion_json "$cur")
         [[ "$now" == "$(jq -S -c . <<<"$d")" ]] \
             || problems+=("entry_id=$eid changed: planned $(jq -S -c . <<<"$d") current $now")
+        dpath=$(jq -r .artifact_path <<<"$d")
+        if ! users=$(active_users_of "$dpath"); then
+            problems+=("entry_id=$eid: registry unreadable while checking $dpath")
+        elif [[ -n "$users" ]]; then
+            problems+=("entry_id=$eid: $dpath is still the artifact of non-retired entry_id(s) $users")
+        fi
     done
     if (( ${#problems[@]} )); then
         for p in "${problems[@]}"; do log "  $p"; done
@@ -117,6 +143,12 @@ while IFS= read -r entry; do
     retired_at=$(echo "$entry" | jq -r '.retired_at // empty')
     [[ -n "$retired_at" ]] || continue
     [[ "$retired_at" < "$CUTOFF" ]] || continue
+    path=$(jq -r '.artifact_path' <<<"$entry")
+    users=$(active_users_of "$path") || die "registry unreadable while checking $path"
+    if [[ -n "$users" ]]; then
+        log "SKIP entry_id=$(jq -r .entry_id <<<"$entry"): $path is still the artifact of non-retired entry_id(s) $users"
+        continue
+    fi
     DELS+=("$(deletion_json "$entry")")
 done < <(python3 "$REGISTRY_PY" list --status retired --json | jq -c '.[]')
 
