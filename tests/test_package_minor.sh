@@ -51,7 +51,8 @@ cat > "$TMP/bin/mksquashfs" <<'EOF'
 rm -rf "$SNAP"; cp -a "$1" "$SNAP"; echo img > "$2"
 EOF
 chmod +x "$TMP/bin/mksquashfs"
-run_pm() {
+run_pm() {   # each run starts from an empty out dir unless KEEP_OUT=1
+    [[ "${KEEP_OUT:-0}" == 1 ]] || rm -rf "$TMP/out"
     SNAP="$TMP/snap" PATH="$TMP/bin:$PATH" CASKET_MINOR_ASSEMBLE=copy CASKET_FORMAT=sqfs \
         CASKET_WORK="$TMP/work" bash "$HERE/../scripts/package-minor.sh" -o "$TMP/out" "$@"
 }
@@ -143,5 +144,40 @@ eq "empty base + one add builds" "0 4.20.27" "$? $(awk -F'\t' '!/^#/{print $1}' 
 eq "a relative --add is resolved" "0 $TMP/p27" "$rc $(awk -F'\t' '!/^#/{print $3}' "$TMP/snap/meta/PATCHES.tsv")"
 out=$(run_pm -m 4.20 --add 4.20.27="$TMP/missing" 2>&1); rc=$?
 { (( rc != 0 )) && [[ "$out" == *"no such dir"* ]]; } && pass "a missing --add dir" || bad "a missing --add dir"
+
+echo "# same-day rebuild must not overwrite today's (live) casket"
+run_pm -m 4.20 --add 4.20.27="$TMP/p27" >"$TMP/log" 2>&1
+out=$(KEEP_OUT=1 run_pm -m 4.20 --add 4.20.27="$TMP/p27" 2>&1); rc=$?
+{ (( rc != 0 )) && [[ "$out" == *"already exists"* && "$out" != *"building"*"view"* ]]; } \
+    && pass "existing output refused before any work" || { bad "existing output refused before any work"; echo "$out"; }
+
+echo "# minor_build_inputs (what casket-build.sh merges)"
+bi() { (minor_build_inputs 4.20 "$1" "$TMP/srv/ocp4.20" "$2") 2>&1; }
+L1="$TMP/srv/ocp4.20.27"; L2="$TMP/srv/ocp4.20.46"; PM="$TMP/srv/ocp4.20"
+mkunit "$L1" etcd-aaa1111; mkunit "$L2" etcd-ccc3333
+eq "first build absorbs every live per-patch casket" \
+    "add	4.20.27	$L1|add	4.20.46	$L2" \
+    "$(bi 4.20.50 "[{\"mount_path\":\"$L1\",\"fingerprint\":\"4.20.27\"},{\"mount_path\":\"$L2\",\"fingerprint\":\"4.20.46\"}]" | paste -sd'|')"
+eq "the new patch's own legacy copy is left to the fresh stage" \
+    "add	4.20.27	$L1" \
+    "$(bi 4.20.46 "[{\"mount_path\":\"$L1\",\"fingerprint\":\"4.20.27\"},{\"mount_path\":\"$L2\",\"fingerprint\":\"4.20.46\"}]" | paste -sd'|')"
+mkdir -p "$PM/by-ocp/4.20.27"
+eq "later builds merge into the live per-minor casket" "base	$PM" \
+    "$(bi 4.20.50 "[{\"mount_path\":\"$PM\",\"fingerprint\":\"4.20.46\"}]")"
+eq "a per-patch casket already in the base is not re-added" "base	$PM|add	4.20.46	$L2" \
+    "$(bi 4.20.50 "[{\"mount_path\":\"$PM\",\"fingerprint\":\"4.20.46\"},{\"mount_path\":\"$L1\",\"fingerprint\":\"4.20.27\"},{\"mount_path\":\"$L2\",\"fingerprint\":\"4.20.46\"}]" | paste -sd'|')"
+eq "nothing live -> nothing to merge" "" "$(bi 4.20.50 '[]')"
+out=$(bi 4.20.50 '[{"mount_path":null,"fingerprint":"4.20.46"}]')
+[[ "$out" == *"has no mount_path"* ]] && pass "a live entry without mount_path is an error" || bad "a live entry without mount_path is an error"
+out=$(bi 4.20.50 "[{\"mount_path\":\"$TMP/srv/ocp4.20.9\",\"fingerprint\":\"4.20.9\"}]"); rc=$?
+[[ "$out" == *"not readable"* ]] && pass "an unmounted live per-patch casket is an error, not skipped" \
+    || bad "an unmounted live per-patch casket is an error, not skipped"
+out=$(bi 4.20.50 "[{\"mount_path\":\"$L1\",\"fingerprint\":\"4.21.1\"}]")
+[[ "$out" == *"fingerprint '4.21.1', not a 4.20.z patch"* ]] && pass "a live entry of another minor is an error" \
+    || bad "a live entry of another minor is an error"
+rm -rf "$PM/by-ocp"
+out=$(bi 4.20.50 "[{\"mount_path\":\"$PM\",\"fingerprint\":\"4.20.46\"}]")
+[[ "$out" == *"live per-minor casket"*"not readable"* ]] && pass "an unmounted live per-minor casket is an error" \
+    || bad "an unmounted live per-minor casket is an error"
 
 (( fail == 0 )) && echo "all passed" || { echo "$fail failure(s)"; exit 1; }

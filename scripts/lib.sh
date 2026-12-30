@@ -348,28 +348,29 @@ version_dir() {
     printf '%s/ocp%s' "$CASKET_WORK" "$ver"
 }
 
-# mount_path_for <phase> <unit> [<fingerprint>]
+# mount_path_for <phase> <unit>
 # Production mount naming per phase, as used by the existing swap-*.sh scripts.
 # Phase identifiers reflect what each phase actually is (see README.md
 # "Operations" section): "a-rpm" and "b-operand" are sub-resolutions of A and B
 # (same source artifact, one level deeper), not independent siblings.
 # NB: these are just the case-label names -- the mount *paths* below are
 # unchanged production paths, not renamed in this pass.
-#   a:         /srv/sources-ocp<PATCH>          (mounts by full patch; unit is
-#                                                 the minor, so the current
-#                                                 patch -- the fingerprint --
-#                                                 is required)
+#   a:         /srv/sources-ocp<MINOR>          (per-minor casket, every collected
+#                                                 patch under by-ocp/<patch>/ --
+#                                                 #40; the per-patch
+#                                                 /srv/sources-ocp<PATCH> mounts
+#                                                 it replaces are legacy)
 #   a-rpm:     /srv/sources-ocp-srpms           (single mount, unit is always "all")
 #   b:         /srv/sources-ocp<MINOR>-operators
 #   b-operand: /srv/sources-layered-ocp<MINOR>
+# CASKET_SRV (default /srv) moves the root, for tests only.
 mount_path_for() {
-    local phase="$1" unit="$2" fingerprint="${3:-}"
+    local phase="$1" unit="$2" srv="${CASKET_SRV:-/srv}"
     case "$phase" in
-        a) [[ -n "$fingerprint" ]] || die "mount_path_for: phase a needs a fingerprint (current patch)"
-           printf '/srv/sources-ocp%s' "$fingerprint" ;;
-        a-rpm) printf '/srv/sources-ocp-srpms' ;;
-        b) printf '/srv/sources-ocp%s-operators' "$unit" ;;
-        b-operand) printf '/srv/sources-layered-ocp%s' "$unit" ;;
+        a) printf '%s/sources-ocp%s' "$srv" "$unit" ;;
+        a-rpm) printf '%s/sources-ocp-srpms' "$srv" ;;
+        b) printf '%s/sources-ocp%s-operators' "$srv" "$unit" ;;
+        b-operand) printf '%s/sources-layered-ocp%s' "$srv" "$unit" ;;
         *) die "mount_path_for: unknown phase: $phase" ;;
     esac
 }

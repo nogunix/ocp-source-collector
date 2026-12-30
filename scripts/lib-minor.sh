@@ -127,3 +127,44 @@ minor_cleanup() {
     done
     MINOR_MOUNTS=()
 }
+
+# minor_build_inputs <minor> <new_patch> <per_minor_mount> <live_entries_json>
+# What casket-build.sh merges for phase a, from the unit's LIVE registry
+# entries (registry.py list --status live --json):
+#   base<TAB><dir>             the live per-minor casket, if there is one
+#   add<TAB><patch><TAB><dir>  each live per-patch casket of the minor (the
+#                              legacy layout) not already in the base
+# The new patch itself is not listed (the caller adds its fresh stage, which
+# wins over any older copy). So a minor's first per-minor build absorbs every
+# live per-patch casket and the swap that follows retires them -- nothing that
+# is live today is dropped. For the same reason a live casket that is not
+# actually readable (not mounted) is an error, never skipped.
+minor_build_inputs() {
+    local minor="$1" new="$2" per_minor="$3" live="$4" mp fp base="" legacy=()
+    # Unit-separator, not tab: read collapses leading IFS whitespace, so an
+    # empty mount_path would shift the fingerprint into its place.
+    while IFS=$'\x1f' read -r mp fp; do
+        [[ -n "$mp$fp" ]] || continue
+        [[ -n "$mp" ]] || die "live phase-a entry '$fp' has no mount_path; cannot read it, and building without it would drop it"
+        if [[ "$mp" == "$per_minor" ]]; then
+            [[ -d "$mp/by-ocp" ]] \
+                || die "live per-minor casket $mp is not readable (no by-ocp/ -- not mounted?); building without it would drop its patches"
+            base="$mp"
+        else
+            minor_patch_ok "$minor" "$fp" \
+                || die "live phase-a entry at $mp has fingerprint '$fp', not a $minor.z patch"
+            [[ -s "$mp/meta/MANIFEST.json" && -f "$mp/git/INDEX.tsv" ]] \
+                || die "live per-patch casket $fp is not readable at $mp (not mounted?); building without it would drop it"
+            legacy+=("$fp"$'\t'"$mp")
+        fi
+    done < <(jq -r '.[] | [.mount_path // "", .fingerprint // ""] | join("\u001f")' <<<"$live")
+    [[ -n "$base" ]] && printf 'base\t%s\n' "$base"
+    local row
+    for row in "${legacy[@]}"; do
+        fp="${row%%$'\t'*}"; mp="${row#*$'\t'}"
+        [[ "$fp" == "$new" ]] && continue
+        [[ -n "$base" && -d "$base/by-ocp/$fp" ]] && continue
+        printf 'add\t%s\t%s\n' "$fp" "$mp"
+    done
+    return 0
+}

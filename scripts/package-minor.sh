@@ -58,6 +58,13 @@ for i in "${!ADD_PATCH[@]}"; do
     minor_check_unit "${ADD_DIR[$i]}"
 done
 
+# A second build of the minor on the same UTC day gets the same name -- most
+# likely the live casket, which is also --base. Overwriting it would leave the
+# live and the new entry on one artifact_path, and casket-cleanup would later
+# delete the live casket as the retired one's file. Checked before any work.
+OUT="$OUTROOT/casket-$(date -u +%Y%m%d)-ocp${MINOR}.$(casket_ext)"
+[[ ! -e "$OUT" ]] || die "$OUT already exists (today's build of $MINOR, possibly the live casket); move it aside or pass -o DIR"
+
 # Added units in overlay priority order: newest patch first.
 mapfile -t ORDER < <(for i in "${!ADD_PATCH[@]}"; do printf '%s\t%s\n' "${ADD_PATCH[$i]}" "$i"; done \
     | sort -t$'\t' -k1,1Vr | cut -f2)
@@ -152,7 +159,6 @@ done
 (( broken == 0 )) || die "$broken broken view entr(y/ies); refusing to package"
 
 mkdir -p "$OUTROOT"
-OUT="$OUTROOT/casket-$(date -u +%Y%m%d)-ocp${MINOR}.$(casket_ext)"
 log "building casket image (${CASKET_FORMAT}) -> $OUT  [${#PATCHES[@]} patches, latest $LATEST]"
 # Not casket_finalize: its chmod -R would copy every pooled file up into the
 # overlay. Every input is already a+rX (casket mounts, or package.sh stages).

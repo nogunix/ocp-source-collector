@@ -59,7 +59,7 @@ Options:
 - `package.sh -o <dir>` — output directory (default `/mnt/hdd/casket-ocp`)
 - `package.sh --stage-only` — stop at the enriched `50-out/stage` (input for `package-minor.sh`)
 
-#### Per-minor casket (`package-minor.sh`, issue #40 — not yet wired into `casket-build.sh`)
+#### Per-minor casket (`package-minor.sh`, issue #40 — what `casket-build.sh --phase a` runs)
 
 Merges per-patch casket roots into `casket-<date>-ocp<minor>.sqfs.xz`, on top of an
 existing per-minor casket if given. Layout and merge rules are in `scripts/lib-minor.sh`.
