@@ -175,6 +175,19 @@ class TestMain:
         assert lines[0].startswith("# repo") and len(lines) == 3
         assert "1 with pipeline candidates" in capsys.readouterr().out
 
+    def test_reads_per_minor_views(self, tmp_path, monkeypatch, capsys):
+        """A per-minor Phase A casket (issue #40) is read through its
+        by-ocp/<patch>/ views, on Phase A's legacy chain."""
+        monkeypatch.setattr(_mod, "SRV", str(tmp_path))
+        out = tmp_path / "upstream-sources.tsv"
+        monkeypatch.setattr(_mod, "OUT", str(out))
+        TestCollect()._casket(tmp_path, "sources-ocp4.20/by-ocp/4.20.46",
+                              [("krp-abc", REPO, SHA, "", "x")])
+        assert _mod.main() == 0
+        rows = out.read_text().splitlines()[1:]
+        assert len(rows) == 1 and "sources-ocp4.20/by-ocp/4.20.46" in rows[0]
+        assert "0 with pipeline candidates" in capsys.readouterr().out
+
     def test_refuses_empty_manifest(self, tmp_path, monkeypatch):
         monkeypatch.setattr(_mod, "SRV", str(tmp_path))
         out = tmp_path / "upstream-sources.tsv"

@@ -106,7 +106,7 @@ payload_only() {
 # /xref/<proj>/<name>/ URL 404s and reads as an indexing bug.
 link_git_phase() {
     local gitdir="$1" proj="$2"
-    local d name clean target n=0
+    local d name clean target src hop n=0
     for d in "$gitdir"/*/; do
         [ -d "$d" ] || continue
         name="$(basename "$d")"
@@ -115,7 +115,18 @@ link_git_phase() {
         [ "$n" -eq 0 ] && mkdir -p "$proj"
         target="$proj/$clean"
         [ -e "$target" ] && target="$proj/$name"   # collision -> keep hash
-        ln -sfn "$gitdir/$name" "$target"
+        # A per-minor Phase A view's git/<dir> is itself a link into the
+        # minor's pool: link the pool tree directly, not a chain of links.
+        # Resolve that one hop only, lexically (realpath -s): readlink -f
+        # would also canonicalize $SRV_ROOT or a mount alias into a host path
+        # the OpenGrok container does not have.
+        src="$gitdir/$name"
+        if [ -L "$src" ]; then
+            hop="$(readlink "$src")"
+            case "$hop" in /*) ;; *) hop="$gitdir/$hop" ;; esac
+            src="$(realpath -sm "$hop")"
+        fi
+        ln -sfn "$src" "$target"
         n=$((n + 1))
     done
     if [ "$n" -eq 0 ]; then
