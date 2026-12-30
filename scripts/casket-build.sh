@@ -35,6 +35,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib.sh"
 # shellcheck source=lib-fingerprint.sh
 source "$SCRIPT_DIR/lib-fingerprint.sh"
+# shellcheck source=lib-minor.sh
+source "$SCRIPT_DIR/lib-minor.sh"
 # shellcheck source=lib-reclaim.sh
 source "$SCRIPT_DIR/lib-reclaim.sh"
 # shellcheck source=lib-operand-cache.sh
@@ -95,6 +97,12 @@ if (( APPLY )) && [[ "${CASKET_AUTO_UPDATE_LOCKED:-0}" != 1 ]]; then
     flock -n 8 || die "another build or auto-update holds $LOCK_FILE; exiting"
 fi
 
+# Phase a merges into the per-minor casket through fuse-overlayfs (no root);
+# fail before the fetch, not hours later in package-minor.sh.
+if (( APPLY )) && [[ "$PHASE" == a ]]; then
+    require_cmd fuse-overlayfs jq
+fi
+
 # Where the packaging script reports the path it actually wrote. casket-build
 # must NOT re-derive that name: both sides used `date -u`, but evaluated hours
 # apart, and a build that straddles a UTC midnight then looks for a file that
@@ -132,20 +140,48 @@ reclaim() {
 }
 
 build_a() {
-    local patch mount_path
+    local patch mount_path live staged inputs kind x y
+    local merge_args=()
     patch="$(fetch_patch "$UNIT")"
     [[ -n "$patch" ]] || die "could not resolve current patch for minor $UNIT (stable channel unreachable?)"
     log "phase a: minor=$UNIT -> current patch=$patch"
+    # One casket per minor (#40): the new patch is merged into the live
+    # per-minor casket, and on a minor's first such build every live
+    # per-patch casket is merged in too (lib-minor.sh minor_build_inputs).
+    # Resolved before the hours of fetching, so a missing input fails fast.
+    mount_path="$(mount_path_for a "$UNIT")"
+    # A registry that cannot be read must stop the build: read as "nothing
+    # live", it would package the new patch alone, and the swap would retire
+    # every z-stream the minor had.
+    live="$(python3 "$REGISTRY_PY" list --phase a --unit "$UNIT" --status live --json)" \
+        || die "could not read the registry; refusing to build phase a $UNIT"
+    staged="$(python3 "$REGISTRY_PY" list --phase a --unit "$UNIT" --status staged --json)" \
+        || die "could not read the registry; refusing to build phase a $UNIT"
+    # A staged, never swapped build holds a patch the live casket lacks, and
+    # its stage is already reclaimed. Merging on top of live and swapping
+    # would retire it as superseded and drop that patch for good.
+    if [[ "$(jq 'length' <<<"$staged")" != 0 ]]; then
+        die "phase a $UNIT has an unswapped staged build ($(jq -r 'map("entry \(.entry_id) = \(.fingerprint)") | join(", ")' <<<"$staged")); swap it first (casket-swap.sh --phase a --unit $UNIT), or retire it if it is unwanted -- building on top of live would drop its patch"
+    fi
+    inputs="$(minor_build_inputs "$UNIT" "$patch" "$mount_path" "$live")" || exit 1
+    while IFS=$'\t' read -r kind x y; do
+        case "$kind" in
+            base) merge_args+=(--base "$x"); log "phase a: merging into live $x" ;;
+            add)  merge_args+=(--add "$x=$y"); log "phase a: absorbing live per-patch casket $x ($y)" ;;
+        esac
+    done <<<"$inputs"
     run "$SCRIPT_DIR/discover.sh"  -v "$patch" -a "$ARCH"
     run "$SCRIPT_DIR/fetch-git.sh" -v "$patch" --jobs "$JOBS"
     run "$SCRIPT_DIR/manifest.sh"  -v "$patch"
-    run "$SCRIPT_DIR/package.sh"   -v "$patch" -o "$OUT_DIR" --artifact-out "$ARTIFACT_FILE"
+    run "$SCRIPT_DIR/package.sh"   -v "$patch" --stage-only
+    run "$SCRIPT_DIR/package-minor.sh" -m "$UNIT" "${merge_args[@]}" \
+        --add "$patch=$(version_dir "$patch")/50-out/stage" \
+        -o "$OUT_DIR" --artifact-out "$ARTIFACT_FILE"
     (( APPLY )) || return 0
-    mount_path="$(mount_path_for a "$UNIT" "$patch")"
+    # The fingerprint stays the newest patch, so casket-check.sh compares the
+    # minor's casket against the channel exactly as before.
     register "$patch" "$(artifact_path_from "$ARTIFACT_FILE" \
-        "$OUT_DIR/casket-$(date -u +%Y%m%d)-ocp${patch}.$(casket_ext)")" "$mount_path"
-    # Phase A never retires an old patch, so each z-stream adds a whole new
-    # ocp<patch>/ work dir -- the stages accumulate by count as well as by size.
+        "$OUT_DIR/casket-$(date -u +%Y%m%d)-ocp${UNIT}.$(casket_ext)")" "$mount_path"
     reclaim "$(version_dir "$patch")/50-out"
 }
 

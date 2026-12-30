@@ -271,10 +271,9 @@ Two things this rollout settled:
 (2026-07-29) `config/opengrok-minors.txt` carries a `keep-patches: N` cap that
 `stage-sources.sh` applies to the patch-scoped projects (`ocp-<ver>`,
 `srpms-<ver>`); **production runs `keep-patches: 1`** — only the newest
-z-stream of each indexed minor is in OpenGrok. Phase A's swap is additive by
-design — a patch bump is a new mountpoint and the old patch stays `live`
-forever, and `casket-cleanup.sh` only ever touches `retired` entries — so
-nothing was bounding the OpenGrok project list. Measured cost of one
+z-stream of each indexed minor is in OpenGrok. Phase A keeps every z-stream —
+then as one additive mount per patch, since #40 as `by-ocp/<patch>/` views in
+one per-minor casket — so nothing was bounding the OpenGrok project list. Measured cost of one
 `ocp-<patch>` project: 19G index + 14G xref = **~33G of SSD**, against 2.6G
 of HDD for the casket itself; at ~1-2 z-streams/month across 3 indexed minors
 that was ~100-200G of SSD per month against 648G free. Capped-out patches stay
@@ -807,8 +806,9 @@ compounded, and the first is the one that made an old habit suddenly fatal:
   above, from the other direction: there the store landed on the wrong fs,
   here the stage does.)
 - b-operand stages **one per product per minor** — ~190 dirs for a single minor.
-- Phase A never retires an old patch, so each z-stream adds a whole new
-  `ocp<patch>/` work dir; the weekly auto-update piles them up by count too.
+- Each Phase A z-stream adds a whole new `ocp<patch>/` work dir (only its
+  `50-out/` is reclaimed once the per-minor casket is registered); the weekly
+  auto-update piles them up by count too.
 
 **b-operand has a second stage that is easy to miss, and it is a hardlink
 farm.** `phase-b-operand-combine.sh` assembles

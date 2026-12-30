@@ -13,7 +13,7 @@ on 2026-07-11: first Phase B/D → `a-rpm`/`c-operand` (they're sub-resolutions,
 not independent phases), then old Phase C → `b`/`b-operand` (so the two origins
 read as sequential A/B instead of A/C) — see README.md's "What gets collected" section for the reasoning.
 
-- **A**: OCP component git tarballs. **9 minors live** (4.14-4.22).
+- **A**: OCP component git tarballs. **9 minors live** (4.14-4.22). One casket per minor at `/srv/sources-ocp<minor>` with every collected z-stream under `by-ocp/<patch>/` (#40; replaced one mount per patch, see [operations](docs/operations.md)).
 - **A-rpm**: SRPMs from redhat-coreos rpmdb (99.86% coverage).
 - **B**: Operator Catalog Bundle (OCB) sources. **9 minors live** (4.14-4.22).
 - **B-operand**: layered-product (CNV/ACS/MCE/ACM/RHOAI/ODF/Quay) operand sources, same redhat-operator-index catalog as B, one hop deeper (CSV `relatedImages`).

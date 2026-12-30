@@ -19,16 +19,13 @@ eq() {
     fi
 }
 
-# --- phase a (requires fingerprint = current patch) --------------------------
-eq "phase a with fingerprint" \
-    "/srv/sources-ocp4.20.22" \
+# --- phase a (per-minor casket, #40) -----------------------------------------
+eq "phase a mounts by minor" \
+    "/srv/sources-ocp4.20" \
+    "$(mount_path_for a 4.20)"
+eq "phase a ignores a legacy fingerprint argument" \
+    "/srv/sources-ocp4.20" \
     "$(mount_path_for a 4.20 4.20.22)"
-
-# phase a without fingerprint should die — capture the exit code
-out=$(mount_path_for a 4.20 2>&1)
-rc=$?
-[[ $rc -ne 0 ]] && pass "phase a without fingerprint exits non-zero" \
-                 || bad  "phase a without fingerprint exits non-zero"
 
 # --- phase a-rpm (single mount, ignores unit) --------------------------------
 eq "phase a-rpm" \

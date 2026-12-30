@@ -35,7 +35,7 @@ registry() {   # registry <entry-json>...
 }
 # swap <args...> -> sets OUT and RC
 swap() {
-    OUT=$(CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$SWAP" "$@" 2>&1); RC=$?
+    OUT=$(CASKET_SRV="$TMP/srv" CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$SWAP" "$@" 2>&1); RC=$?
 }
 has()  { grep -qF -- "$1" <<<"$OUT"; }
 
@@ -62,14 +62,48 @@ registry "$(entry 5 a-rpm all staged 2026-09-24T00:00:00Z "$TMP/srv/srpms")"
 swap --phase a-rpm --unit all
 (( RC == 0 )) && pass "no live entry: allowed" || { bad "no live entry: allowed"; echo "$OUT" | sed 's/^/       /'; }
 
-echo "# phase a is additive: an older patch on a different mount replaces nothing"
-registry "$(entry 1 a 4.20 live   2026-09-04T00:00:00Z "$TMP/srv/ocp4.20.35")" \
-         "$(entry 2 a 4.20 staged 2026-08-01T00:00:00Z "$TMP/srv/ocp4.20.30")"
+echo "# phase a replaces its per-minor casket in place (#40)"
+registry "$(entry 1 a 4.20 live   2026-09-04T00:00:00Z "$TMP/srv/sources-ocp4.20")" \
+         "$(entry 2 a 4.20 staged 2026-08-01T00:00:00Z "$TMP/srv/sources-ocp4.20")"
 swap --phase a --unit 4.20
-(( RC == 0 )) && pass "older patch on its own mountpoint is allowed" \
-    || { bad "older patch on its own mountpoint is allowed"; echo "$OUT" | sed 's/^/       /'; }
+{ (( RC != 0 )) && has "is OLDER than live"; } && pass "phase a: older staged per-minor build is refused" \
+    || { bad "phase a: older staged per-minor build is refused"; echo "$OUT" | sed 's/^/       /'; }
 
-echo "# leftover staged entries: retired for replace-in-place phases, only named for a"
+echo "# phase a: the first per-minor swap absorbs the per-patch mounts"
+registry "$(entry 1 a 4.19 live   2026-09-04T00:00:00Z "$TMP/srv/ocp4.19.30")" \
+         "$(entry 2 a 4.19 live   2026-10-04T00:00:00Z "$TMP/srv/ocp4.19.35")" \
+         "$(entry 3 a 4.19 staged 2026-11-01T00:00:00Z "$TMP/srv/sources-ocp4.19")"
+swap --phase a --unit 4.19 --plan-out "$TMP/absorb.json"
+{ (( RC == 0 )) && has "absorbed: live entries on other mountpoints are retired and unmounted: $TMP/srv/ocp4.19.30 $TMP/srv/ocp4.19.35" \
+  && [[ $(jq -c '[.retire_entry_ids, .unmount_paths, .mount_action, .mount_path]' "$TMP/absorb.json") == \
+        "[[1,2],[\"$TMP/srv/ocp4.19.30\",\"$TMP/srv/ocp4.19.35\"],\"add\",\"$TMP/srv/sources-ocp4.19\"]" ]]; } \
+    && pass "plan retires every per-patch live entry and lists their mounts to unmount" \
+    || { bad "plan retires every per-patch live entry and lists their mounts to unmount"; echo "$OUT" | sed 's/^/       /'; cat "$TMP/absorb.json"; }
+
+echo "# phase a: a per-patch build staged before the per-minor layout is refused"
+registry "$(entry 1 a 4.18 live   2026-09-04T00:00:00Z "$TMP/srv/ocp4.18.40")" \
+         "$(entry 2 a 4.18 live   2026-10-04T00:00:00Z "$TMP/srv/ocp4.18.41")" \
+         "$(entry 3 a 4.18 staged 2026-11-01T00:00:00Z "$TMP/srv/ocp4.18.42")"
+swap --phase a --unit 4.18
+{ (( RC != 0 )) && has "is a per-patch phase-a build" && ! has "mount -o loop"; } \
+    && pass "legacy per-patch staged entry cannot retire the other patches" \
+    || { bad "legacy per-patch staged entry cannot retire the other patches"; echo "$OUT" | sed 's/^/       /'; }
+
+echo "# a registry that cannot be read is not 'nothing live'"
+registry "$(entry 1 b 4.17 live   2026-09-04T00:00:00Z "$TMP/srv/b417")" \
+         "$(entry 2 b 4.17 staged 2026-10-04T00:00:00Z "$TMP/srv/b417")"
+FAKEPY="$TMP/fakereg.py"
+cat > "$FAKEPY" <<PY
+import subprocess, sys
+if "list" in sys.argv and "live" in sys.argv:
+    sys.exit("boom")
+sys.exit(subprocess.call([sys.executable, "$REGISTRY_PY", *sys.argv[1:]]))
+PY
+OUT=$(CASKET_SRV="$TMP/srv" CASKET_WORK="$TMP" REGISTRY_PY="$FAKEPY" bash "$SWAP" --phase b --unit 4.17 2>&1); RC=$?
+{ (( RC != 0 )) && has "could not read the live entries"; } && pass "failed live read aborts the swap" \
+    || { bad "failed live read aborts the swap"; echo "$OUT" | sed 's/^/       /'; }
+
+echo "# leftover staged entries are retired"
 registry "$(entry 1 b-operand 4.18 live   2026-09-01T00:00:00Z "$TMP/srv/l418")" \
          "$(entry 2 b-operand 4.18 staged 2026-08-15T00:00:00Z "$TMP/srv/l418")" \
          "$(entry 3 b-operand 4.18 staged 2026-09-06T00:00:00Z "$TMP/srv/l418")"
@@ -79,18 +113,19 @@ swap --phase b-operand --unit 4.18
 grep -q '"status": *"staged"' <(python3 -c 'import json,sys; [print(json.dumps(e)) for e in json.load(open(sys.argv[1]))["artifacts"] if e["entry_id"]==2]' "$TMP/state/registry.json") \
     && pass "dry-run leaves the registry untouched" || bad "dry-run leaves the registry untouched"
 
-registry "$(entry 1 a 4.21 live   2026-10-02T00:00:00Z "$TMP/srv/ocp4.21.34")" \
-         "$(entry 2 a 4.21 staged 2026-10-13T00:00:00Z "$TMP/srv/ocp4.21.36")" \
-         "$(entry 3 a 4.21 staged 2026-10-30T00:00:00Z "$TMP/srv/ocp4.21.37")"
+registry "$(entry 1 a 4.21 live   2026-10-02T00:00:00Z "$TMP/srv/sources-ocp4.21")" \
+         "$(entry 2 a 4.21 staged 2026-10-13T00:00:00Z "$TMP/srv/sources-ocp4.21")" \
+         "$(entry 3 a 4.21 staged 2026-10-30T00:00:00Z "$TMP/srv/sources-ocp4.21")"
 swap --phase a --unit 4.21
-{ (( RC == 0 )) && has "never swapped: 2" && ! has "superseded:"; } && pass "phase a only names other staged patches" \
-    || { bad "phase a only names other staged patches"; echo "$OUT" | sed 's/^/       /'; }
+{ (( RC == 0 )) && has "superseded: older staged entries 2 will be retired" && ! has "absorbed:"; } \
+    && pass "phase a retires superseded staged builds like every phase" \
+    || { bad "phase a retires superseded staged builds like every phase"; echo "$OUT" | sed 's/^/       /'; }
 
 echo "# plan manifests (--plan-out / --apply-plan)"
 PLAN="$TMP/swap-plan.json"
 swap --phase a --unit 4.21 --plan-out "$PLAN"
 { (( RC == 0 )) && [[ -s "$PLAN" ]] && has "plan_id:" \
-  && [[ $(jq -r '.kind, .staged.entry_id, .mount_action, (.retire_entry_ids|length)' "$PLAN" | paste -sd' ') == "casket-swap 3 add 0" ]]; } \
+  && [[ $(jq -r '.kind, .staged.entry_id, .mount_action, (.retire_entry_ids|length), (.unmount_paths|length)' "$PLAN" | paste -sd' ') == "casket-swap 3 add 2 0" ]]; } \
     && pass "dry-run --plan-out writes the full transition" \
     || { bad "dry-run --plan-out writes the full transition"; echo "$OUT" | sed 's/^/       /'; cat "$PLAN" 2>/dev/null; }
 
@@ -130,7 +165,7 @@ grep -qxF -- "${@: -1}" "$MOUNTED"
 SH
     chmod +x "$STUB"/*
     export MOUNTED="$TMP/mounted"; : > "$MOUNTED"
-    sswap() { OUT=$(PATH="$STUB:$PATH" CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$SWAP" "$@" 2>&1); RC=$?; }
+    sswap() { OUT=$(PATH="$STUB:$PATH" CASKET_SRV="$TMP/srv" CASKET_WORK="$TMP" REGISTRY_PY="$REGISTRY_PY" bash "$SWAP" "$@" 2>&1); RC=$?; }
     status_of() { jq -r --argjson id "$1" '.artifacts[] | select(.entry_id==$id) | .status' "$TMP/state/registry.json"; }
 
     cp "$PLAN" "$TMP/tampered.json"
@@ -166,6 +201,18 @@ SH
     sswap --apply-plan "$PLAN"
     { (( RC != 0 )) && has "no staged build"; } && pass "re-applying a consumed plan is refused" \
         || { bad "re-applying a consumed plan is refused"; echo "$OUT" | sed 's/^/       /'; }
+
+    # First per-minor swap of a minor: the absorbed per-patch mounts go away.
+    registry "$(entry 1 a 4.19 live   2026-09-04T00:00:00Z "$TMP/srv/ocp4.19.30")" \
+             "$(entry 2 a 4.19 live   2026-10-04T00:00:00Z "$TMP/srv/ocp4.19.35")" \
+             "$(entry 3 a 4.19 staged 2026-11-01T00:00:00Z "$TMP/srv/sources-ocp4.19")"
+    printf '%s\n' "$TMP/srv/ocp4.19.30" "$TMP/srv/ocp4.19.35" > "$MOUNTED"
+    sswap --phase a --unit 4.19 --plan-out "$TMP/absorb.json"
+    sswap --apply-plan "$TMP/absorb.json"
+    { (( RC == 0 )) && [[ "$(cat "$MOUNTED")" == "$TMP/srv/sources-ocp4.19" ]] \
+      && [[ "$(status_of 1) $(status_of 2) $(status_of 3)" == "retired retired live" ]]; } \
+        && pass "absorbing swap mounts the per-minor casket, retires and unmounts the per-patch ones" \
+        || { bad "absorbing swap mounts the per-minor casket, retires and unmounts the per-patch ones"; echo "$OUT" | sed 's/^/       /'; cat "$MOUNTED"; }
 else
     echo "  skip --apply-plan tests (need root; run in the CI container)"
 fi

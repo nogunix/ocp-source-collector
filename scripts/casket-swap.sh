@@ -8,13 +8,18 @@
 # A swap is therefore just: replace the mount in place, then transition the
 # registry entry to live.
 #
-# Mount naming (scripts/lib.sh mount_path_for) differs by phase:
-#   a mounts by full PATCH (/srv/sources-ocp<patch>) -- a patch bump is a NEW
-#     mountpoint, so older patches for the same minor stay mounted and their
-#     registry entries stay live (older exact-patch browsing is a feature).
-#   a-rpm/b/b-operand mount by a stable path -- a rebuild replaces the old
-#     content in place, so the previous live entry is retired (file kept on
-#     disk for rollback until casket-cleanup.sh).
+# Every phase mounts by a stable path (scripts/lib.sh mount_path_for), so a
+# rebuild replaces the old content in place and the previous live entry is
+# retired (file kept on disk for rollback until casket-cleanup.sh).
+#
+# Phase a used to be the exception: one casket and one mountpoint per z-stream
+# PATCH (/srv/sources-ocp<patch>), swapped additively so older patches stayed
+# live. Since #40 it is one per-minor casket at /srv/sources-ocp<minor> that
+# carries every collected patch as by-ocp/<patch>/ (casket-build.sh merges the
+# new patch into it). The first per-minor swap of a minor therefore retires
+# the per-patch entries it absorbed, which live on OTHER mountpoints; those
+# are listed in the plan as unmount_paths and unmounted after the registry
+# update (casket-mounts.sh would also drop them, at the next reconcile).
 #
 # Staleness guard (2026-09-25): the staged entry picked is simply the one with
 # the highest entry_id, and nothing used to compare it with live. A staged
@@ -23,8 +28,7 @@
 # 08-29..09-01 build until they were retired by hand on 2026-09-23. When the
 # swap REPLACES a mount (same mount_path as live), a staged build older than
 # live is refused, dry-run included, unless --allow-older is given for a
-# deliberate rollback. Phase a is additive (a new patch is a new mountpoint),
-# so an older patch there replaces nothing and is not refused.
+# deliberate rollback.
 #
 # Plan manifests (2026-12, #23): the reviewed transition is bound by a plan
 # file instead of the old --entry-id / --approval-token pins, which captured
@@ -104,6 +108,11 @@ STAGED_ARTIFACT=$(echo "$STAGED_JSON" | jq -r '.artifact_path')
 STAGED_MOUNT=$(echo "$STAGED_JSON" | jq -r '.mount_path')
 STAGED_BUILT=$(echo "$STAGED_JSON" | jq -r '.built_at // empty')
 [[ -s "$STAGED_ARTIFACT" ]] || die "staged artifact missing on disk: $STAGED_ARTIFACT"
+# A phase-a build staged before #40 is one per-patch casket. Swapped as a
+# replacement it would retire and unmount every other live patch of the minor.
+if [[ "$PHASE" == a && "$STAGED_MOUNT" != "$(mount_path_for a "$UNIT")" ]]; then
+    die "staged entry_id=$STAGED_ENTRY_ID is a per-patch phase-a build ($STAGED_MOUNT), from before the per-minor layout; retire it (registry.py transition --entry-id $STAGED_ENTRY_ID --to retired) and rebuild with casket-build.sh --phase a --unit $UNIT --apply"
+fi
 
 LIVE_JSON=$(python3 "$REGISTRY_PY" get --phase "$PHASE" --unit "$UNIT" --status live 2>/dev/null)
 LIVE_ARTIFACT=""; LIVE_MOUNT=""; LIVE_BUILT=""
@@ -117,9 +126,7 @@ fi
 # wins), so they only ever accumulate. For the replace-in-place phases they are
 # superseded builds of the same mount and --apply retires them (2026-11-11: the
 # auto-update had left 8 such b-operand entries behind, each a 12-15G casket
-# that casket-cleanup.sh could not reclaim while it stayed "staged"). Phase a is
-# additive -- an older staged a build is a different PATCH with its own
-# mountpoint -- so there they are only named.
+# that casket-cleanup.sh could not reclaim while it stayed "staged").
 OTHER_STAGED=$(python3 "$REGISTRY_PY" list --phase "$PHASE" --unit "$UNIT" --status staged 2>/dev/null \
     | awk -F'\t' -v keep="$STAGED_ENTRY_ID" 'NR>1 && $1!=keep {print $1}' | paste -sd' ')
 
@@ -136,11 +143,7 @@ echo "mount:    $STAGED_MOUNT"
 echo "current:  ${LIVE_ARTIFACT:-<none live yet>}${LIVE_BUILT:+  (built $LIVE_BUILT)}"
 echo "new:      $STAGED_ARTIFACT${STAGED_BUILT:+  (built $STAGED_BUILT)}"
 if [[ -n "$OTHER_STAGED" ]]; then
-    if [[ "$PHASE" == "a" ]]; then
-        echo "note:     other staged entries for this unit, never swapped: $OTHER_STAGED -- retire them (registry.py transition --entry-id N --to retired) if not wanted"
-    else
-        echo "superseded: older staged entries $OTHER_STAGED will be retired"
-    fi
+    echo "superseded: older staged entries $OTHER_STAGED will be retired"
 fi
 
 # ISO-8601 UTC strings compare correctly as strings.
@@ -153,13 +156,21 @@ if [[ -n "$LIVE_BUILT" && -n "$STAGED_BUILT" && "$LIVE_MOUNT" == "$STAGED_MOUNT"
     fi
 fi
 
-# The complete transition --apply would perform. Phase a is additive: it
-# retires nothing. The replace-in-place phases retire every live entry of the
-# unit (transition --retire-previous) plus the superseded staged ones.
-ALL_LIVE_IDS=$(python3 "$REGISTRY_PY" list --phase "$PHASE" --unit "$UNIT" --status live 2>/dev/null \
-    | awk -F'\t' 'NR>1 {print $1}' | paste -sd' ')
-RETIRE_IDS=""
-[[ "$PHASE" != "a" ]] && RETIRE_IDS="$ALL_LIVE_IDS $OTHER_STAGED"
+# The complete transition --apply would perform: retire every live entry of
+# the unit (transition --retire-previous) plus the superseded staged ones, and
+# unmount the retired live entries that sit on another mountpoint (phase a's
+# per-patch mounts absorbed by a per-minor casket).
+# A failed read must not pass for "nothing live": --retire-previous would
+# still retire every live entry, unreviewed.
+ALL_LIVE_JSON=$(python3 "$REGISTRY_PY" list --phase "$PHASE" --unit "$UNIT" --status live --json) \
+    || die "could not read the live entries of ${PHASE}-${UNIT} from the registry"
+ALL_LIVE_IDS=$(jq -r '.[].entry_id' <<<"$ALL_LIVE_JSON" | paste -sd' ')
+RETIRE_IDS="$ALL_LIVE_IDS $OTHER_STAGED"
+UNMOUNT_PATHS=$(jq -c --arg keep "$STAGED_MOUNT" \
+    '[.[].mount_path | select(. != null and . != "" and . != $keep)] | unique' <<<"$ALL_LIVE_JSON")
+if [[ "$UNMOUNT_PATHS" != "[]" ]]; then
+    echo "absorbed: live entries on other mountpoints are retired and unmounted: $(jq -r 'join(" ")' <<<"$UNMOUNT_PATHS")"
+fi
 MOUNT_ACTION=add
 mountpoint -q "$STAGED_MOUNT" 2>/dev/null && MOUNT_ACTION=remount
 CURRENT_PLAN=$(jq -n -S -c \
@@ -170,11 +181,13 @@ CURRENT_PLAN=$(jq -n -S -c \
     --argjson live "$( [[ -n "$LIVE_JSON" ]] && jq -c '{entry_id, artifact_path, built_at, mount_path}' <<<"$LIVE_JSON" || echo null)" \
     --arg mount_path "$STAGED_MOUNT" --arg mount_action "$MOUNT_ACTION" \
     --arg retire "$RETIRE_IDS" \
+    --argjson unmount "$UNMOUNT_PATHS" \
     --argjson allow_older "$( (( ALLOW_OLDER )) && echo true || echo false)" \
     '{kind: "casket-swap", version: $version, phase: $phase, unit: $unit,
       staged: ($staged + {stat: $staged_stat}), live: $live,
       mount_path: $mount_path, mount_action: $mount_action,
       retire_entry_ids: ($retire | split(" ") | map(select(length > 0) | tonumber) | unique),
+      unmount_paths: $unmount,
       allow_older: $allow_older}')
 echo "plan_id:  $(plan_id_of "$CURRENT_PLAN")"
 
@@ -202,8 +215,7 @@ if (( APPLY )); then
     if ! mountpoint -q "$STAGED_MOUNT"; then
         die "$STAGED_MOUNT not mounted after swap -- registry left untouched, investigate before re-running"
     fi
-    RETIRE_FLAG=()
-    [[ "$PHASE" != "a" ]] && RETIRE_FLAG=(--retire-previous)
+    RETIRE_FLAG=(--retire-previous)
     python3 "$REGISTRY_PY" transition --entry-id "$STAGED_ENTRY_ID" --to live --expect-status staged \
         --mount-path "$STAGED_MOUNT" "${RETIRE_FLAG[@]}" \
         || die "registry transition of entry_id=$STAGED_ENTRY_ID failed AFTER $STAGED_MOUNT was remounted -- registry and mounts now disagree, fix by hand"
@@ -211,9 +223,9 @@ if (( APPLY )); then
     # entry, and printing "(previous live retired)" there sent the operator
     # looking for an entry that never existed (b-5.0, 2026-11-11).
     retired_note=""
-    [[ ${#RETIRE_FLAG[@]} -gt 0 && -n "$LIVE_ARTIFACT" ]] && retired_note=" (previous live retired)"
+    [[ -n "$LIVE_ARTIFACT" ]] && retired_note=" (previous live retired)"
     log "registry: entry_id=$STAGED_ENTRY_ID -> live$retired_note"
-    if [[ "$PHASE" != "a" && -n "$OTHER_STAGED" ]]; then
+    if [[ -n "$OTHER_STAGED" ]]; then
         for id in $OTHER_STAGED; do
             if python3 "$REGISTRY_PY" transition --entry-id "$id" --to retired --expect-status staged >/dev/null; then
                 log "registry: entry_id=$id -> retired (superseded staged build)"
@@ -222,6 +234,17 @@ if (( APPLY )); then
             fi
         done
     fi
+    # Retired now, so casket-mounts.sh would drop them too; unmount here so
+    # readers stop seeing them right away. A busy mount detaches lazily.
+    while IFS= read -r mp; do
+        [[ -n "$mp" ]] || continue
+        mountpoint -q "$mp" 2>/dev/null || continue
+        if umount "$mp" 2>/dev/null || umount -l "$mp"; then
+            log "unmounted absorbed $mp"
+        else
+            log "WARN: could not unmount $mp (casket-mounts.sh --apply will retry)"
+        fi
+    done < <(jq -r '.[]' <<<"$UNMOUNT_PATHS")
     log "reboot persistence comes from systemd/casket-mounts.service (casket-mounts.sh --apply)"
 else
     echo "(dry-run; write a plan with --plan-out FILE, then sudo ... --apply-plan FILE to remount + update registry)"
