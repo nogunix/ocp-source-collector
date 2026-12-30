@@ -1,0 +1,129 @@
+#!/bin/bash
+# Per-minor Phase A casket assembly (issue #40). Source after lib.sh.
+#
+# A per-minor casket holds every collected z-stream patch of one OCP minor:
+#
+#   git/<name>-<sha>/       pool: union of every patch's trees (no INDEX.tsv)
+#   deps/<eco>/<pkg>/       pool: union of every patch's dependency sources
+#   by-ocp/<patch>/         one view per patch, shaped like a per-patch casket root:
+#     git/INDEX.tsv           that patch's index, unchanged
+#     git/<dir>             -> ../../../git/<dir>
+#     by-component/<name>   -> ../git/<dir>   (copied as-is from the patch)
+#     by-repo/<repo>        -> ../git/<dir>
+#     deps                  -> ../../deps
+#     meta/                   that patch's meta/, unchanged
+#   meta/PATCHES.tsv        patch | added_at | source
+#   meta/README.txt
+#
+# A view is laid out exactly like the root of a per-patch casket, so readers
+# that walk <unit>/git/INDEX.tsv, <unit>/by-component/ and <unit>/meta/ work on
+# by-ocp/<patch>/ unchanged. The pool root deliberately carries no
+# git/INDEX.tsv: a reader that took the minor root for a single unit would
+# otherwise list every tree in the pool as belonging to one release.
+#
+# The pool is not copied. git/, deps/ and by-ocp/ are each a fuse-overlayfs
+# mount over the inputs (the live minor casket and the per-patch units), and
+# mksquashfs reads the merged view, so no unprivileged build ever extracts the
+# old archive. Overlay order: inputs added later win per file; within the
+# added units the newest patch wins; the base casket is lowest. A tree dir
+# that sits in several inputs is the same (repo, commit) -- the name carries
+# the short sha -- so the union of its files only fills in what one input
+# lacked (a submodule dir one build could fill and another could not).
+#
+# CASKET_MINOR_ASSEMBLE=copy assembles with cp -a instead (same precedence),
+# for tests and hosts without fuse-overlayfs. It extracts everything, so it is
+# not meant for production-sized minors.
+
+# minor_patch_ok <minor> <patch> -- the patch is a z-stream of the minor.
+minor_patch_ok() {
+    [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${2%.*}" == "$1" ]]
+}
+
+# minor_check_unit <dir> -- dies unless <dir> is a per-patch casket root.
+minor_check_unit() {
+    local d="$1"
+    [[ -s "$d/meta/MANIFEST.json" ]] || die "not a Phase A unit (no meta/MANIFEST.json): $d"
+    [[ -f "$d/git/INDEX.tsv" ]]      || die "not a Phase A unit (no git/INDEX.tsv): $d"
+}
+
+# minor_make_view <unit_dir> <view_dir> -- the by-ocp/<patch>/ view of one
+# per-patch casket root. Only symlinks and the small meta/ files are written.
+minor_make_view() {
+    local unit="$1" view="$2" d name
+    minor_check_unit "$unit"
+    rm -rf "$view"
+    mkdir -p "$view/git"
+    cp -p "$unit/git/INDEX.tsv" "$view/git/INDEX.tsv"
+    for d in "$unit"/git/*/; do
+        [[ -d "$d" ]] || continue
+        name="$(basename "$d")"
+        ln -s "../../../git/$name" "$view/git/$name"
+    done
+    for d in by-component by-repo meta; do
+        [[ -d "$unit/$d" ]] && cp -a "$unit/$d" "$view/$d"
+    done
+    [[ -d "$unit/deps" ]] && ln -s ../../deps "$view/deps"
+    return 0
+}
+
+# minor_patches_tsv <base_tsv|""> <added_rows_file> -- merged PATCHES.tsv on
+# stdout. An added patch replaces a base row of the same patch. Rows are
+# version-sorted.
+minor_patches_tsv() {
+    local base="$1" added="$2"
+    printf '#patch\tadded_at\tsource\n'
+    {
+        cat "$added"
+        if [[ -n "$base" && -f "$base" ]]; then
+            awk -F'\t' 'NR==FNR {seen[$1]=1; next} /^#/ || NF==0 {next} !($1 in seen)' \
+                "$added" "$base"
+        fi
+    } | sort -t$'\t' -k1,1V
+}
+
+# minor_unmount <dir> -- fusermount3 where present, else fusermount.
+minor_unmount() {
+    if command -v fusermount3 >/dev/null 2>&1; then
+        fusermount3 -u "$1" 2>/dev/null || fusermount3 -uz "$1"
+    else
+        fusermount -u "$1" 2>/dev/null || fusermount -uz "$1"
+    fi
+}
+
+# minor_assemble_one <target> <scratch> <lower>... -- make <target> the union
+# of the lowers. Lowers are given highest-priority first (overlayfs order).
+# Missing lowers are skipped; with none left <target> is an empty dir.
+MINOR_MOUNTS=()
+minor_assemble_one() {
+    local target="$1" scratch="$2"
+    shift 2
+    local l lowers=()
+    for l in "$@"; do [[ -d "$l" ]] && lowers+=("$l"); done
+    mkdir -p "$target"
+    (( ${#lowers[@]} )) || return 0
+    if [[ "${CASKET_MINOR_ASSEMBLE:-fuse}" == "copy" ]]; then
+        local i
+        for (( i=${#lowers[@]}-1; i>=0; i-- )); do
+            cp -a "${lowers[$i]}/." "$target/"
+        done
+        return 0
+    fi
+    # fuse-overlayfs takes ':' as the lowerdir separator.
+    for l in "${lowers[@]}"; do
+        [[ "$l" != *:* && "$l" != *,* ]] || die "path unusable as an overlay lowerdir: $l"
+    done
+    mkdir -p "$scratch/upper" "$scratch/work"
+    local joined
+    joined="$(IFS=:; printf '%s' "${lowers[*]}")"
+    fuse-overlayfs -o "lowerdir=$joined,upperdir=$scratch/upper,workdir=$scratch/work" "$target" \
+        || die "fuse-overlayfs failed on $target"
+    MINOR_MOUNTS+=("$target")
+}
+
+minor_cleanup() {
+    local m
+    for m in "${MINOR_MOUNTS[@]}"; do
+        mountpoint -q "$m" 2>/dev/null && minor_unmount "$m"
+    done
+    MINOR_MOUNTS=()
+}
