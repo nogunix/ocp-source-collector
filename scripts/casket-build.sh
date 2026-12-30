@@ -120,6 +120,18 @@ run() {
     fi
 }
 
+# preflight_output <basename> — the packager refuses an existing dated output
+# (refuse_existing_output in lib.sh), but only after hours of discover/fetch.
+# Check the same name before any of that. The packager still checks again, for
+# a build that crosses a UTC midnight.
+preflight_output() {
+    if (( APPLY )); then
+        refuse_existing_output "$OUT_DIR/$1"
+    elif [[ -e "$OUT_DIR/$1" ]]; then
+        log "WARN: $OUT_DIR/$1 already exists; --apply would refuse to build (see refuse_existing_output in lib.sh)"
+    fi
+}
+
 register() {
     local fingerprint="$1" artifact_path="$2" mount_path="$3"
     [[ -s "$artifact_path" ]] || die "expected artifact not found: $artifact_path"
@@ -145,6 +157,7 @@ build_a() {
     patch="$(fetch_patch "$UNIT")"
     [[ -n "$patch" ]] || die "could not resolve current patch for minor $UNIT (stable channel unreachable?)"
     log "phase a: minor=$UNIT -> current patch=$patch"
+    preflight_output "casket-$(date -u +%Y%m%d)-ocp${UNIT}.$(casket_ext)"
     # One casket per minor (#40): the new patch is merged into the live
     # per-minor casket, and on a minor's first such build every live
     # per-patch casket is merged in too (lib-minor.sh minor_build_inputs).
@@ -190,6 +203,7 @@ build_b() {
     digest="$(fetch_catalog_digest "$UNIT")"
     [[ -n "$digest" ]] || die "could not resolve catalog digest for minor $UNIT (registry unreachable?)"
     log "phase b: minor=$UNIT -> catalog digest=$digest"
+    preflight_output "casket-$(date -u +%Y%m%d)-ocp${UNIT}-operators.$(casket_ext)"
     run "$SCRIPT_DIR/phase-b-discover.sh"      -v "$UNIT" -a "$ARCH"
     run "$SCRIPT_DIR/phase-b-fetch-bundles.sh" -v "$UNIT" --jobs "$JOBS"
     run "$SCRIPT_DIR/phase-b-fetch-source.sh"  -v "$UNIT" --jobs "$JOBS"
@@ -209,6 +223,7 @@ build_b_operand() {
     digest="$(fetch_catalog_digest "$UNIT")"
     [[ -n "$digest" ]] || die "could not resolve catalog digest for minor $UNIT (registry unreachable?)"
     log "phase b-operand: minor=$UNIT -> catalog digest=$digest (shared with phase b)"
+    preflight_output "casket-$(date -u +%Y%m%d)-layered-ocp${UNIT}.$(casket_ext)"
     while IFS=$'\t' read -r pkg infix; do
         [[ -z "$pkg" || "$pkg" == \#* ]] && continue
         # With the full catalog in products.tsv, any per-product failure must
@@ -281,6 +296,7 @@ build_a_rpm() {
     #   scripts/phase-a-rpm-collect.sh            # -> phase-a-rpm/srpms-<date>/
     #   scripts/repackage-srpms-refresh.sh ...    # incremental overlay
     #
+    preflight_output "casket-$(date -u +%Y%m%d)-ocp-srpms.$(casket_ext)"
     log "phase a-rpm: packaging whatever is already merged into phase-a-rpm/srpms/"
     log "phase a-rpm:   (collect + merge are separate; see docs/a-rpm-collection.md)"
     run "$SCRIPT_DIR/phase-a-rpm-package.sh" -o "$OUT_DIR" --artifact-out "$ARTIFACT_FILE"

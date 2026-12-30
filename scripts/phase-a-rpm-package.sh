@@ -48,6 +48,9 @@ EXTRACT_JOBS="${EXTRACT_JOBS:-8}"
 DATE=$(date -u +%Y%m%d)
 OUT_NAME="casket-${DATE}-ocp-srpms.$(casket_ext)"
 OUT_PATH="${OUT_DIR%/}/${OUT_NAME}"
+# Same-day rebuild: never overwrite today's (likely live) casket. Checked
+# before any work; see refuse_existing_output in lib.sh.
+refuse_existing_output "$OUT_PATH"
 
 log "staging into $STAGE"
 if [[ "${KEEP_STAGE:-0}" != "1" ]]; then

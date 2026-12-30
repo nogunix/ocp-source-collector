@@ -876,6 +876,33 @@ without the flag behaves as before. Both helpers are in `lib.sh`, tests in
 non-zero at EOF without a trailing newline **but has already filled the
 variable**, so `|| p=""` there re-creates the very bug the helper prevents.
 
+### Same-day rebuild overwrote the live casket
+
+(2026-12-30, found in review) Output names carry only the UTC date, so a second
+b / b-operand / a-rpm build of a unit on the same day got the live casket's
+path, and `casket_mkfs` ran `rm -f` on it before writing. The live and the new
+registry entry then shared one `artifact_path`. Once the swap retired the old
+entry, `casket-cleanup.sh` would delete that file 14 days later: the casket
+that had become live. `package-minor.sh` (phase a) already refused this; now
+`phase-b-package.sh`, `phase-b-operand-combine.sh` and `phase-a-rpm-package.sh`
+also refuse an existing output (`refuse_existing_output` in `lib.sh`), and
+`casket-build.sh` checks the same name before the hours of discover/fetch.
+**Never move the existing file aside** to get past it: a registry entry
+probably points at it, so build with `--outdir DIR` or wait for the next UTC
+day. `casket_mkfs` now writes to `<out>.partial` and renames only on success,
+so a failed or killed build (ENOSPC) never leaves a truncated file that would
+block the retry. As a second guard, `casket-cleanup.sh` never deletes a path that a staged or
+live entry still references: the dry-run skips it, and `--apply-plan` refuses
+the plan. Tests: `tests/test_package_same_day.sh`, `tests/test_cleanup_and_lock.sh`.
+
+The same review found that `casket-mounts.sh` hid a failed `registry.py list`
+behind `2>/dev/null`. `static-mounts.tsv` alone kept the desired state
+non-empty, so an unreadable registry at boot would unmount every
+registry-managed casket. A failed registry read is now fatal before any mount
+action. A *missing* `registry.json` reads as empty and exits 0, and is normal on
+a view-only host, so then the static rows are still mounted but nothing is
+unmounted (`tests/test_casket_mounts_registry.sh`).
+
 ### Phase A patch source: the update graph, not the mirror pointer
 
 (2026-11-08) `fetch_patch` (`scripts/lib-fingerprint.sh`) used to read the

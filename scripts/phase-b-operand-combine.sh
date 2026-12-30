@@ -40,6 +40,9 @@ done
 MINOR="$VERSION"
 COMB="${CASKET_WORK}/phase-b-operand/_layered/${MINOR}/stage"
 OUT_PATH="${OUT_DIR%/}/casket-${DATE}-layered-ocp${MINOR}.$(casket_ext)"
+# Same-day rebuild: never overwrite today's (likely live) casket. Checked
+# before any work; see refuse_existing_output in lib.sh.
+refuse_existing_output "$OUT_PATH"
 
 log "assembling combined stage for $MINOR"
 rm -rf "${CASKET_WORK}/phase-b-operand/_layered/${MINOR}"

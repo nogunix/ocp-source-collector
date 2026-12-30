@@ -73,6 +73,31 @@ NEW_ID=$(python3 "$REGISTRY_PY" --registry "$TMP/state/registry.json" add --phas
 [[ "$NEW_ID" == 4 ]] && pass "next entry_id is 4 even though only entry 3 remains" || bad "next entry_id is 4 even though only entry 3 remains (got $NEW_ID)"
 
 
+echo "# casket-cleanup.sh never deletes a file a non-retired entry still uses"
+# A same-day rebuild used to overwrite a casket in place, leaving the retired
+# entry 3 and the staged entry 4 on one artifact_path.
+PLAN2="$TMP/cleanup-plan2.json"
+cleanup --plan-out "$PLAN2"
+[[ $(jq -c '[.deletions[].entry_id]' "$PLAN2" 2>/dev/null) == "[3]" ]] \
+    || { bad "setup: plan2 should hold entry 3"; echo "$OUT" | sed 's/^/       /'; }
+jq --arg p "$TMP/hdd/3.sqfs.xz" '(.artifacts[] | select(.entry_id == 4) | .artifact_path) = $p' \
+    "$TMP/state/registry.json" > "$TMP/r.json" && mv "$TMP/r.json" "$TMP/state/registry.json"
+cleanup --apply-plan "$PLAN2"
+{ (( RC != 0 )) && grep -qF "still the artifact of non-retired entry_id(s) 4" <<<"$OUT" && [[ -e "$TMP/hdd/3.sqfs.xz" ]]; } \
+    && pass "--apply-plan refuses a path shared with a staged/live entry" \
+    || { bad "--apply-plan refuses a path shared with a staged/live entry"; echo "$OUT" | sed 's/^/       /'; }
+cleanup --plan-out "$TMP/cleanup-plan3.json"
+{ (( RC == 0 )) && grep -qF "SKIP entry_id=3" <<<"$OUT" && grep -qF "nothing older than" <<<"$OUT" && [[ -e "$TMP/hdd/3.sqfs.xz" ]]; } \
+    && pass "dry-run leaves out a path shared with a staged/live entry" \
+    || { bad "dry-run leaves out a path shared with a staged/live entry"; echo "$OUT" | sed 's/^/       /'; }
+# Same file, different spelling (--outdir /out vs /out/.) still counts.
+jq --arg p "$TMP/hdd/./3.sqfs.xz" '(.artifacts[] | select(.entry_id == 4) | .artifact_path) = $p' \
+    "$TMP/state/registry.json" > "$TMP/r.json" && mv "$TMP/r.json" "$TMP/state/registry.json"
+cleanup --apply --unpinned
+{ (( RC == 0 )) && [[ -e "$TMP/hdd/3.sqfs.xz" ]]; } \
+    && pass "--apply --unpinned keeps a path shared (under another spelling) with a staged/live entry" \
+    || { bad "--apply --unpinned keeps a path shared (under another spelling) with a staged/live entry"; echo "$OUT" | sed 's/^/       /'; }
+
 echo "# casket-build.sh --apply flock serialization"
 LOCK="$TMP/state/auto-update.lock"
 (
