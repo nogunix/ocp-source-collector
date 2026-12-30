@@ -68,7 +68,7 @@ while read -r dev mnt fstype _; do
     [[ ( "$fstype" == "squashfs" || "$fstype" == "erofs" ) && "$mnt" == /srv/sources-* ]] || continue
     backing=$(losetup -nO BACK-FILE "$dev" 2>/dev/null | head -1 | awk '{$1=$1};1')
     HAVE["$mnt"]="${backing:-unknown}"
-done < /proc/mounts
+done < "${CASKET_PROC_MOUNTS:-/proc/mounts}"   # override: tests only
 
 # `if`, not `(( APPLY )) && ...`: in a dry-run the latter returns 1, and every
 # planned MOUNT/SWAP then set fail=1 and made the dry-run exit non-zero.

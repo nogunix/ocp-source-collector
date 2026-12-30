@@ -71,10 +71,17 @@ deletion_json() {
 # place, leaving a retired and a live entry on one file; deleting the retired
 # one's artifact would then delete the live casket. Fails (non-zero) when the
 # registry can't be read, so callers treat "unknown" as "in use".
+# Paths are compared resolved: the registry stores whatever spelling the
+# packager was given (--outdir /out vs /out/.), so the same file can appear
+# under two different strings.
 active_users_of() {
-    local rows
+    local rows want id p users=()
     rows=$(python3 "$REGISTRY_PY" list --json) || return 1
-    jq -r --arg p "$1" '[.[] | select(.status != "retired" and .artifact_path == $p) | .entry_id | tostring] | join(",")' <<<"$rows"
+    want=$(realpath -m -- "$1")
+    while IFS=$'\t' read -r id p; do
+        [[ -n "$id" && "$(realpath -m -- "$p")" == "$want" ]] && users+=("$id")
+    done < <(jq -r '.[] | select(.status != "retired" and .artifact_path) | "\(.entry_id)\t\(.artifact_path)"' <<<"$rows")
+    (IFS=,; printf '%s\n' "${users[*]}")
 }
 
 delete_one() {   # delete_one ENTRY_ID PATH

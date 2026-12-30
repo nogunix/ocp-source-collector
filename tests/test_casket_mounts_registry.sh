@@ -17,12 +17,18 @@ bad()  { printf '  FAIL %s\n' "$1"; fail=$((fail+1)); }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/state" "$TMP/config" "$TMP/bin"
-for c in losetup mountpoint; do printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/$c"; chmod +x "$TMP/bin/$c"; done
+printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/mountpoint"
+# losetup -nO BACK-FILE <dev>: every loop device is backed by the old casket
+printf '#!/bin/sh\necho %s\n' "$TMP/old.sqfs.xz" > "$TMP/bin/losetup"
+chmod +x "$TMP/bin/mountpoint" "$TMP/bin/losetup"
+# No casket mounts unless a test writes some.
+: > "$TMP/proc-mounts"
 echo x > "$TMP/rhel.sqfs.xz"
 printf '%s\t%s\n' "$TMP/rhel.sqfs.xz" /srv/sources-rhel9 > "$TMP/config/static-mounts.tsv"
 
 mounts() {
     OUT=$(PATH="$TMP/bin:$PATH" CASKET_WORK="$TMP" CONFIG_DIR="$TMP/config" REGISTRY_PY="$REGISTRY_PY" \
+        CASKET_PROC_MOUNTS="$TMP/proc-mounts" \
         bash "$MOUNTS" 2>&1)
     RC=$?
 }
@@ -51,12 +57,25 @@ mounts
     && pass "empty but valid registry still reconciles the static mounts" \
     || { bad "empty but valid registry still reconciles the static mounts"; echo "$OUT" | sed 's/^/       /'; }
 
+# A registry-managed casket is mounted, but the registry is missing.
+echo "/dev/loop7 /srv/sources-ocp4.20-operators squashfs ro 0 0" > "$TMP/proc-mounts"
 rm -f "$TMP/state/registry.json"
 mounts
 { (( RC == 0 )) && grep -qF "does not exist; mounting static entries only and unmounting nothing" <<<"$OUT" \
   && grep -qF "/srv/sources-rhel9" <<<"$OUT"; } \
-    && pass "missing registry: static mounts still reconciled, unmounting disabled" \
-    || { bad "missing registry: static mounts still reconciled, unmounting disabled"; echo "$OUT" | sed 's/^/       /'; }
+    && pass "missing registry: static mounts still reconciled" \
+    || { bad "missing registry: static mounts still reconciled"; echo "$OUT" | sed 's/^/       /'; }
+{ grep -qF "KEEP  /srv/sources-ocp4.20-operators" <<<"$OUT" && ! grep -qF "+ umount" <<<"$OUT"; } \
+    && pass "missing registry: an existing mount is kept, no umount planned" \
+    || { bad "missing registry: an existing mount is kept, no umount planned"; echo "$OUT" | sed 's/^/       /'; }
+
+# Control: with a valid registry that no longer wants it, the same mount IS
+# unmounted -- so the KEEP above is the guard's doing, not the fixture's.
+echo '{"artifacts": []}' > "$TMP/state/registry.json"
+mounts
+grep -qF "+ umount /srv/sources-ocp4.20-operators" <<<"$OUT" \
+    && pass "control: valid registry unmounts a no-longer-desired mount" \
+    || { bad "control: valid registry unmounts a no-longer-desired mount"; echo "$OUT" | sed 's/^/       /'; }
 
 if (( fail )); then
     printf '\n%d test(s) failed\n' "$fail"; exit 1

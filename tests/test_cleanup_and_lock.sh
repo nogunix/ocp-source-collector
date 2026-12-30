@@ -90,10 +90,13 @@ cleanup --plan-out "$TMP/cleanup-plan3.json"
 { (( RC == 0 )) && grep -qF "SKIP entry_id=3" <<<"$OUT" && grep -qF "nothing older than" <<<"$OUT" && [[ -e "$TMP/hdd/3.sqfs.xz" ]]; } \
     && pass "dry-run leaves out a path shared with a staged/live entry" \
     || { bad "dry-run leaves out a path shared with a staged/live entry"; echo "$OUT" | sed 's/^/       /'; }
+# Same file, different spelling (--outdir /out vs /out/.) still counts.
+jq --arg p "$TMP/hdd/./3.sqfs.xz" '(.artifacts[] | select(.entry_id == 4) | .artifact_path) = $p' \
+    "$TMP/state/registry.json" > "$TMP/r.json" && mv "$TMP/r.json" "$TMP/state/registry.json"
 cleanup --apply --unpinned
 { (( RC == 0 )) && [[ -e "$TMP/hdd/3.sqfs.xz" ]]; } \
-    && pass "--apply --unpinned keeps a path shared with a staged/live entry" \
-    || { bad "--apply --unpinned keeps a path shared with a staged/live entry"; echo "$OUT" | sed 's/^/       /'; }
+    && pass "--apply --unpinned keeps a path shared (under another spelling) with a staged/live entry" \
+    || { bad "--apply --unpinned keeps a path shared (under another spelling) with a staged/live entry"; echo "$OUT" | sed 's/^/       /'; }
 
 echo "# casket-build.sh --apply flock serialization"
 LOCK="$TMP/state/auto-update.lock"
