@@ -202,7 +202,7 @@ meta/DEPS-uncovered.txt
                        versions (an unpinned requirements.txt has no one right
                        answer to fetch)
 meta/sbom.cdx.json     CycloneDX 1.5 SBOM of the same rows (PURLs), for offline
-                       scanners: osv-scanner --sbom meta/sbom.cdx.json
+                       scanners: osv-scanner -L meta/sbom.cdx.json
 git/INDEX.tsv                     dir | repo | ref | version | components — reverse index.
                                   git/ dirs are named after the first operator seen
                                   for a (repo, ref) key; deduped operators share a dir.
