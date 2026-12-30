@@ -84,6 +84,7 @@ def _patch_views(path: str, name: str, minor: str) -> list[Mount]:
         subs = sorted(os.listdir(byocp))
     except OSError:
         return []
+    subs.sort(key=lambda p: [int(x) if x.isdigit() else -1 for x in p.split(".")])
     return [Mount(path=os.path.join(byocp, p), name=f"{name}/by-ocp/{p}",
                   suffix=f"ocp{p}", phase="a", version=p)
             for p in subs
@@ -148,8 +149,16 @@ def _view_for_pool_path(rp: str) -> str | None:
 
 def _mounts_for_version(version: str, phase: str | None = None) -> list[Mount]:
     res = []
-    for m in list_mounts():
+    mounts = list_mounts()
+    # A patch that is mounted as Phase A answers for itself only; the minor
+    # fallback below is for a patch that is not mounted. With a per-minor
+    # casket every collected patch is mounted, so "4.20.27" must not also
+    # return 4.20.46's trees.
+    exact_a = version.count(".") == 2 and any(m.phase == "a" and m.version == version for m in mounts)
+    for m in mounts:
         if phase and m.phase != phase:
+            continue
+        if exact_a and m.phase == "a" and m.version != version:
             continue
         if version and not (m.version == version or m.version.startswith(version + ".")
                             or version.startswith(m.version + ".") or m.version == version):
@@ -417,7 +426,11 @@ def grep(pattern: str, path: str, glob: str | None = None,
         args.append("-i")
     if glob:
         args += ["-g", glob]
-    args += ["-e", pattern, *_rg_roots([rp])]
+    roots = _rg_roots([rp])
+    if not roots:   # rg with no path would read stdin (the MCP pipe) or cwd
+        return {"backend": "ripgrep", "pattern": pattern, "root": rp, "count": 0,
+                "results": [], "note": "no source trees under this path"}
+    args += ["-e", pattern, *roots]
     res = _rg(args)
     return {"backend": "ripgrep", "pattern": pattern, "root": rp,
             "count": len(res), "results": res[:max_results]}
@@ -694,7 +707,12 @@ def _rg_def_fallback(name: str, path: str) -> dict:
     whole-mount scan is too slow on squashfs-xz). Declaration keywords only."""
     rp = safe_path(path)
     pat = rf"\b(type|func|class|def|interface|struct|const|var|enum)\s+{re.escape(name)}\b"
-    res = _rg(["-n", "--max-count=50", "-e", pat, *_rg_roots([rp])], timeout=60)
+    roots = _rg_roots([rp])
+    if not roots:   # rg with no path would read stdin (the MCP pipe) or cwd
+        return {"backend": "ripgrep(opengrok down — approximate def, scoped)",
+                "query": name, "root": rp, "count": 0, "results": [],
+                "note": "no source trees under this path"}
+    res = _rg(["-n", "--max-count=50", "-e", pat, *roots], timeout=60)
     return {"backend": "ripgrep(opengrok down — approximate def, scoped)",
             "query": name, "root": rp, "count": len(res), "results": res[:50]}
 

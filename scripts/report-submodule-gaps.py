@@ -101,33 +101,40 @@ def scan_unit(unit_dir: str):
     return rows
 
 
-def _byrepo_rel(unit_dir: str) -> str:
-    """by-repo/ relative to the unit. A per-minor Phase A casket (issue #40)
-    has none at its root -- its pooled git/ is what scan_unit walks -- so its
-    newest by-ocp/<patch>/ view stands in, as the release a reader wants."""
+def _byrepo_rels(unit_dir: str) -> list[str]:
+    """by-repo/ dirs relative to the unit, preferred first. A per-minor Phase
+    A casket (issue #40) has none at its root -- its pooled git/ is what
+    scan_unit walks -- so every complete view's by-ocp/<patch>/by-repo stands
+    in, newest patch first: a repo only an older patch carries still counts."""
     byocp = os.path.join(unit_dir, "by-ocp")
-    if os.path.isdir(os.path.join(unit_dir, "git")) and os.path.isdir(byocp):
-        views = [v for v in os.listdir(byocp) if re.fullmatch(r"\d+(\.\d+)+", v)]
-        if views:
-            newest = max(views, key=lambda v: [int(x) for x in v.split(".")])
-            return f"by-ocp/{newest}/by-repo"
-    return "by-repo"
+    if not (os.path.isdir(os.path.join(unit_dir, "git")) and os.path.isdir(byocp)):
+        return ["by-repo"]
+    views = [v for v in os.listdir(byocp)
+             if re.fullmatch(r"\d+\.\d+\.\d+", v)
+             and os.path.isfile(os.path.join(byocp, v, "git", "INDEX.tsv"))]
+    views.sort(key=lambda v: [int(x) for x in v.split(".")], reverse=True)
+    return [f"by-ocp/{v}/by-repo" for v in views]
 
 
 def build_repo_index(units) -> dict[str, list[tuple[str, str, str]]]:
     """repo basename -> [(minor, mount, path under the mount)] from every
     unit's by-repo/. This is what lets an empty dir point at the casket that
-    does have the code (usually Phase A, at the exact payload commit)."""
+    does have the code (usually Phase A, at the exact payload commit). One
+    entry per (mount, repo): the first by-repo/ that has it."""
     index: dict[str, list[tuple[str, str, str]]] = {}
     for mount_name, _label, unit_dir in units:
-        rel = _byrepo_rel(unit_dir)
-        try:
-            aliases = os.listdir(os.path.join(unit_dir, rel))
-        except OSError:
-            continue
-        for alias in aliases:
-            index.setdefault(alias.lower(), []).append(
-                (unit_minor(mount_name), mount_name, f"{rel}/{alias}"))
+        seen: set[str] = set()
+        for rel in _byrepo_rels(unit_dir):
+            try:
+                aliases = os.listdir(os.path.join(unit_dir, rel))
+            except OSError:
+                continue
+            for alias in aliases:
+                if alias.lower() in seen:
+                    continue
+                seen.add(alias.lower())
+                index.setdefault(alias.lower(), []).append(
+                    (unit_minor(mount_name), mount_name, f"{rel}/{alias}"))
     return index
 
 

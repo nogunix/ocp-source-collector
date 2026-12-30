@@ -186,15 +186,23 @@ class TestBuildRepoIndex:
         assert index["kubevirt"][0][0] == "4.20"  # minor
         assert index["kubevirt"][0][1] == "sources-ocp4.20.22"  # mount
 
-    def test_per_minor_uses_newest_view(self, tmp_path):
+    def test_per_minor_merges_views_newest_first(self, tmp_path):
         mount = tmp_path / "sources-ocp4.20"
         (mount / "git").mkdir(parents=True)
-        for v in ("4.20.9", "4.20.10"):
-            (mount / "by-ocp" / v / "by-repo" / f"kv-{v}").mkdir(parents=True)
+        for v, repos in (("4.20.9", ("kv", "old-only")), ("4.20.10", ("kv",))):
+            (mount / "by-ocp" / v / "git").mkdir(parents=True)
+            (mount / "by-ocp" / v / "git" / "INDEX.tsv").write_text("dir\n")
+            for r in repos:
+                (mount / "by-ocp" / v / "by-repo" / r).mkdir(parents=True)
+        (mount / "by-ocp" / "4.20.11" / "by-repo" / "half").mkdir(parents=True)  # no INDEX.tsv
+        (mount / "by-ocp" / "4.20.12" / "git").mkdir(parents=True)               # no by-repo/
+        (mount / "by-ocp" / "4.20.12" / "git" / "INDEX.tsv").write_text("dir\n")
         (mount / "by-ocp" / "README").mkdir()
         index = build_repo_index([("sources-ocp4.20", "", str(mount))])
-        assert index == {"kv-4.20.10": [("4.20", "sources-ocp4.20",
-                                         "by-ocp/4.20.10/by-repo/kv-4.20.10")]}
+        assert index == {
+            "kv": [("4.20", "sources-ocp4.20", "by-ocp/4.20.10/by-repo/kv")],
+            "old-only": [("4.20", "sources-ocp4.20", "by-ocp/4.20.9/by-repo/old-only")],
+        }
 
     def test_per_minor_without_views_falls_back(self, tmp_path):
         mount = tmp_path / "sources-ocp4.20"

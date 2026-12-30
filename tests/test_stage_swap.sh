@@ -201,8 +201,13 @@ for p in 4.21.1:etcd-111111111111 4.21.2:etcd-222222222222; do
     ln -s "../../../git/$d" "$M/by-ocp/$v/git/$d"
 done
 mkdir -p "$M/by-ocp/4.21.9-rc.0/git"; printf 'dir\n' > "$M/by-ocp/4.21.9-rc.0/git/INDEX.tsv"
-printf '4.21\nkeep-patches: 1\n' > "$CFG/opengrok-minors.txt"
+# a stray view of another minor must not shadow that minor's real mount
+mkdir -p "$M/by-ocp/4.22.1/git/etcd-333333333333" "$SRV/sources-ocp4.22.1/git/etcd-444444444444"
+printf 'dir\n' > "$M/by-ocp/4.22.1/git/INDEX.tsv"
+printf '4.21\n4.22\nkeep-patches: 1\n' > "$CFG/opengrok-minors.txt"
 run_stage; rc=$?
+check "per-minor: a view under the wrong minor's casket is ignored" \
+      '[ "$(readlink "$SRV/opengrok-src/ocp-4.22.1/etcd")" = "$SRV/sources-ocp4.22.1/git/etcd-444444444444" ]'
 check "per-minor: a non x.y.z view name is not a patch" '[ ! -e "$SRV/opengrok-src/ocp-4.21.9-rc.0" ]'
 check "per-minor: real run exits 0" '[ "$rc" -eq 0 ]'
 check "per-minor: newest view staged as ocp-<patch>" '[ -L "$SRV/opengrok-src/ocp-4.21.2" ]'

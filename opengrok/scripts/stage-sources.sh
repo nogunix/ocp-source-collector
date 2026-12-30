@@ -403,8 +403,14 @@ for m in "$SRV_ROOT"/sources-ocp[0-9]*.[0-9]*.[0-9]*; do
 done
 for m in "$SRV_ROOT"/sources-ocp[0-9]*.[0-9]*/by-ocp/[0-9]*.[0-9]*.[0-9]*; do
   [ -f "$m/git/INDEX.tsv" ] || continue
-  case "$(basename "$m")" in *[!0-9.]*) continue ;; esac   # x.y.z only, as casket-mcp
-  A_UNIT["$(basename "$m")"]="$m"
+  # As casket-mcp: the parent is exactly sources-ocp<x.y> and the view is
+  # one of its <x.y>.<z> patches -- a stray name must not shadow a real mount.
+  v="$(basename "$m")"; parent="$(basename "$(dirname "$(dirname "$m")")")"
+  minor="${parent#sources-ocp}"
+  case "$minor" in *[!0-9.]*|*.*.*|'') continue ;; esac
+  case "$v" in "$minor".*) ;; *) continue ;; esac
+  case "${v#"$minor".}" in *[!0-9]*|'') continue ;; esac
+  A_UNIT["$v"]="$m"
 done
 a_all=""
 for ver in "${!A_UNIT[@]}"; do

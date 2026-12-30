@@ -99,6 +99,22 @@ def test_view_wins_over_a_legacy_mount_of_the_same_patch(srv):
     assert "sources-ocp4.20/by-ocp/4.20.46" in names
 
 
+def test_views_are_in_version_order(srv):
+    m = srv / "sources-ocp4.20"
+    _view(m, "4.20.9", {"etcd-aaaaaaa": (REPO, OLD, ["etcd"])}, None)
+    assert [v.version for v in be.list_mounts()] == ["4.20.9", "4.20.27", "4.20.46"]
+    assert be.coverage_report("4.20")["phases"]["a"]["mount"] == "sources-ocp4.20/by-ocp/4.20.46"
+
+
+def test_a_mounted_patch_answers_for_itself_only(srv):
+    (srv / "sources-ocp4.20-operators" / "git").mkdir(parents=True)
+    names = {m.name for m in be._mounts_for_version("4.20.27")}
+    assert names == {"sources-ocp4.20/by-ocp/4.20.27", "sources-ocp4.20-operators"}
+    assert {os.path.basename(r["path"]) for r in be.resolve_component("etcd", "4.20.27")} == {"etcd-aaaaaaa"}
+    # an unmounted patch still falls back to its minor
+    assert {m.version for m in be._mounts_for_version("4.20.30", phase="a")} == {"4.20.27", "4.20.46"}
+
+
 # ---------------------------------------------------------------- resolve
 def test_resolve_component_answers_per_patch(srv):
     rows = be.resolve_component("etcd", "4.20")
@@ -223,6 +239,15 @@ def test_grep_and_def_fallback_on_a_view_reach_the_pool(srv, monkeypatch):
     be._rg_def_fallback("main", v + "/git")
     pool = str(srv / "sources-ocp4.20" / "git" / "etcd-bbbbbbb")
     assert all(pool in a for a in calls) and len(calls) == 2
+
+
+def test_grep_and_def_fallback_never_run_rg_without_a_path(srv, monkeypatch):
+    """rg with no path argument reads stdin -- the MCP JSON-RPC pipe."""
+    monkeypatch.setattr(be, "_rg", lambda *a, **k: pytest.fail("rg ran with no root"))
+    v = srv / "sources-ocp4.20" / "by-ocp" / "4.20.97"
+    (v / "git").mkdir(parents=True)
+    assert be.grep("x", str(v))["count"] == 0
+    assert be._rg_def_fallback("x", str(v / "git"))["count"] == 0
 
 
 def test_scoped_search_on_a_view_reaches_the_pool(srv, monkeypatch):
