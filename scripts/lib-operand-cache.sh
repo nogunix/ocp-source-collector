@@ -25,8 +25,11 @@
 #
 # What the key covers -- anything that changes the stage's bytes:
 #   - OPERAND_CACHE_SCHEMA: bump on a stage-logic change the code hash misses
-#   - package name, arch, head bundle image (must be digest-pinned: a tag can
-#     move under the same name, so tag-only heads are never cached)
+#   - package name, OCP minor, arch, head bundle image (must be digest-pinned:
+#     a tag can move under the same name, so tag-only heads are never cached).
+#     The minor is in because the stage names it (meta/MANIFEST.json ocp_minor,
+#     README.txt): the same head bundle shipping in two minors' catalogs must
+#     not restore a stage that claims the other minor.
 #   - sha256 of the stage-producing scripts (fetch-source, resolver, osc
 #     extras, package, lib-resolve, the submodule/dep/index collectors) and of
 #     stage_enrich's body, so editing any of them invalidates every entry
@@ -98,15 +101,16 @@ operand_cache_code_hash() {
     printf '%s\n' "$_OPC_CODE_HASH"
 }
 
-# operand_cache_inputs <pkg> <head_image> <arch> — the key material, one
-# key=value per line. Fails (no output) when the head image is not pinned by
-# digest.
+# operand_cache_inputs <pkg> <head_image> <arch> <minor> — the key material,
+# one key=value per line. Fails (no output) when the head image is not pinned
+# by digest or the minor is missing.
 operand_cache_inputs() {
-    local pkg="$1" head="$2" arch="$3" auth=0
-    [[ "$head" == *@sha256:* ]] || return 1
+    local pkg="$1" head="$2" arch="$3" minor="${4:-}" auth=0
+    [[ "$head" == *@sha256:* && -n "$minor" ]] || return 1
     [[ -n "${GITHUB_TOKEN:-}${GH_TOKEN:-}" ]] && auth=1
     printf 'schema=%s\n'     "$OPERAND_CACHE_SCHEMA"
     printf 'package=%s\n'    "$pkg"
+    printf 'minor=%s\n'      "$minor"
     printf 'arch=%s\n'       "$arch"
     printf 'head_image=%s\n' "$head"
     printf 'code=%s\n'       "$(operand_cache_code_hash)"
@@ -115,7 +119,7 @@ operand_cache_inputs() {
     printf 'github_auth=%s\n' "$auth"
 }
 
-# operand_cache_key <pkg> <head_image> <arch> — 32-hex entry name.
+# operand_cache_key <pkg> <head_image> <arch> <minor> — 32-hex entry name.
 operand_cache_key() {
     local inputs
     inputs=$(operand_cache_inputs "$@") || return 1
@@ -149,7 +153,7 @@ operand_cache_restore() {
     local pkg="$1" minor="$2" arch="$3" head key entry stage tmp
     operand_cache_enabled || return 1
     head=$(operand_cache_head_image "$pkg" "$minor") || head=""
-    if ! key=$(operand_cache_key "$pkg" "$head" "$arch"); then
+    if ! key=$(operand_cache_key "$pkg" "$head" "$arch" "$minor"); then
         log "operand-cache: $pkg: head image not digest-pinned ('${head:-none}'), not cacheable"
         return 1
     fi
@@ -185,7 +189,7 @@ operand_cache_store() {
     local pkg="$1" minor="$2" arch="$3" head key inputs stage dir tmp old
     operand_cache_enabled || return 0
     head=$(operand_cache_head_image "$pkg" "$minor") || head=""
-    inputs=$(operand_cache_inputs "$pkg" "$head" "$arch") || return 0
+    inputs=$(operand_cache_inputs "$pkg" "$head" "$arch" "$minor") || return 0
     key=$(printf '%s' "$inputs" | _opc_sha256 | cut -c1-32)
     stage="${CASKET_WORK}/phase-b-operand/$pkg/$minor/50-out/stage"
     [[ -d "$stage/git" ]] || { log "operand-cache: $pkg: no stage to store"; return 1; }
@@ -202,7 +206,6 @@ operand_cache_store() {
     {
         printf 'key=%s\n' "$key"
         printf '%s\n' "$inputs"
-        printf 'minor=%s\n' "$minor"
         printf 'stored_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     } > "$tmp/ENTRY.tsv" || { rm -rf "$tmp"; return 1; }
     touch "$tmp/.last-used"

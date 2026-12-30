@@ -250,3 +250,21 @@ def test_parse_gitmodules_ignores_non_key_lines():
             '\turl = https://github.com/o/x.git\n')
     subs = sml.parse_gitmodules(text)
     assert [s.path for s in subs] == ["x"]
+
+
+def test_plan_rejects_unsafe_paths():
+    """A .gitmodules path is untrusted input joined onto the stage: anything
+    that could climb out of the component tree is reported, never planned."""
+    entries = [sml.Submodule(p, p, "https://github.com/o/r", "main")
+               for p in ("", "/abs", "../../../home/u/.config/x",
+                         "a/./b", "a/..", ".")]
+    pins, skipped = sml.plan_submodules(entries, {})
+    assert pins == []
+    assert [s[2] for s in skipped] == ["unsafe-path"] * len(entries)
+
+
+def test_plan_keeps_dotted_names_that_are_not_segments():
+    txt = ('[submodule "v"]\n\tpath = vendor/..hidden/x.y\n'
+           '\turl = https://github.com/o/r\n\tbranch = main\n')
+    pins, skipped = sml.plan_submodules(sml.parse_gitmodules(txt), {})
+    assert skipped == [] and pins[0].path == "vendor/..hidden/x.y"

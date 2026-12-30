@@ -171,9 +171,12 @@ def _mounts_for_version(version: str, phase: str | None = None) -> list[Mount]:
 
 # --------------------------------------------------------------- path safety
 def safe_path(path: str) -> str:
-    """Resolve and confine a path to the casket mount roots. Raises ValueError."""
+    """Resolve and confine a path to the casket mount roots. Raises ValueError.
+    /srv itself is not a root: it also holds non-casket data (OpenGrok etc.),
+    and a grep rooted there would scan every mount. list_dir() enumerates the
+    mounts under it without going through here."""
     rp = os.path.realpath(path)
-    if not (rp == SRV or rp.startswith(ROOT_PREFIX) or rp.startswith(SRV + "/sources-")):
+    if not rp.startswith((ROOT_PREFIX, SRV + "/sources-")):
         raise ValueError(f"path outside casket roots: {path}")
     return rp
 
@@ -377,11 +380,15 @@ def diff_file(path_a: str, path_b: str, context: int = 3,
 
 
 def list_dir(path: str) -> dict:
-    rp = safe_path(path)
+    # /srv itself lists only the casket mounts (sources-*), nothing else there.
+    srv = os.path.realpath(path) == SRV
+    rp = SRV if srv else safe_path(path)
     if not os.path.isdir(rp):
         raise ValueError(f"not a directory: {path}")
     entries = []
     for name in sorted(os.listdir(rp)):
+        if srv and not name.startswith("sources-"):
+            continue
         full = os.path.join(rp, name)
         entries.append({
             "name": name,

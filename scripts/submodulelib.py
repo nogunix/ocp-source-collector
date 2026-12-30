@@ -174,6 +174,14 @@ def plan_submodules(entries, gitlinks, parent_slug="", allow_branch=True):
     """
     pins, skipped = [], []
     for sm in entries:
+        # The path comes from a collected (i.e. untrusted) tree and is joined
+        # onto the stage, so `path = ../../../home/user/.config/x` would
+        # hardlink a fetched archive outside it. git itself refuses such
+        # paths; we report them instead of silently dropping them.
+        segs = sm.path.split("/")
+        if not sm.path or sm.path.startswith("/") or "." in segs or ".." in segs:
+            skipped.append((sm.path, sm.url, "unsafe-path"))
+            continue
         slug = github_slug(sm.url, parent_slug)
         if not slug:
             skipped.append((sm.path, sm.url, "not-github"))

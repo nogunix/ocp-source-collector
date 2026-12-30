@@ -177,6 +177,32 @@ def test_main_with_vendored_go(tmp_path, monkeypatch):
     assert not (stage / "meta" / "DEPS.tsv").exists()
 
 
+def test_main_unsafe_dest_reported_not_written(tmp_path, monkeypatch):
+    """A package-lock name that walks out of deps/ is listed, never fetched."""
+    stage = tmp_path / "stage"
+    tree = stage / "git" / "evil-comp"
+    tree.mkdir(parents=True)
+    (tree / "package-lock.json").write_text(json.dumps({"packages": {
+        "node_modules/../../../../../../tmp/x": {
+            "version": "1.0", "resolved": "https://evil.example/x.tgz"}}}))
+
+    store = tmp_path / "store"
+    monkeypatch.setattr("sys.argv", [
+        "collect-deps.py", str(stage),
+        "--store", str(store), "--jobs", "1", "--eco", "npm",
+    ])
+    monkeypatch.setenv("CASKET_DEP_STORE", str(store))
+    with patch("urllib.request.urlopen") as mock_urlopen:
+        assert cd.main() == 0
+    mock_urlopen.assert_not_called()
+
+    tsv = (stage / "meta" / "DEPS.tsv").read_text()
+    assert "\tunsafe-dest\n" in tsv
+    unc = (stage / "meta" / "DEPS-uncovered.txt").read_text()
+    assert "evil-comp" in unc and "unsafe-dest" in unc
+    assert not (stage / "deps").exists()
+
+
 # ---------------------------------------------------------------- fetch
 class TestFetch:
     @patch("urllib.request.urlopen")
@@ -292,6 +318,27 @@ class TestAcquire:
         dep = ("go", "foo", "v1", "https://x", "", "go")
         dest, st, url = cd.acquire(dep, str(tmp_path / "store"), str(tmp_path / "cache"))
         assert st == "unsupported"
+
+    def test_unsupported_no_dest_store_exists(self, tmp_path):
+        # join(store, "") is the store itself: it must not count as "ok", or
+        # main() hardlinks the whole store into deps/
+        store = tmp_path / "store"
+        (store / "go" / "other").mkdir(parents=True)
+        dep = ("crates", "foo", "1", "https://gitlab.com/x/foo", "", "0")
+        dest, st, _url = cd.acquire(dep, str(store), str(tmp_path / "cache"))
+        assert (dest, st) == ("", "unsupported")
+
+    @patch("urllib.request.urlopen")
+    def test_unsafe_dest_not_fetched(self, mock_urlopen, tmp_path):
+        store = tmp_path / "a" / "b" / "store"
+        store.mkdir(parents=True)
+        (tmp_path / "a" / "b" / "x@1.0").mkdir()   # would satisfy isdir()
+        dep = ("npm", "../../x", "1.0", "https://evil.example/x.tgz",
+               "npm/../../x@1.0", "1")
+        dest, st, _url = cd.acquire(dep, str(store), str(tmp_path / "cache"))
+        assert st == "unsafe-dest"
+        assert dest == "npm/../../x@1.0"
+        mock_urlopen.assert_not_called()
 
     def test_unsupported_no_url(self, tmp_path):
         dep = ("go", "foo", "v1", "", "go/foo", "go")
