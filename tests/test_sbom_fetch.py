@@ -410,3 +410,36 @@ class TestReviewFindings:
         assert rc == 0 and srv.seen == []
         rep = _report(tmp_path / "out/REPORT.tsv")
         assert {r[5] for r in rep.values()} == {"unsupported"}
+
+
+# ------------------------------------------------------- coverage edges
+class TestEdges:
+    def test_empty_qualifier_key_skipped(self):
+        assert purllib.parse("pkg:npm/a@1?&=x&k=v")[4] == {"k": "v"}
+
+    def test_path_of_only_slashes(self):
+        with pytest.raises(purllib.PurlError):
+            purllib.parse("pkg:npm//")
+
+    def test_non_dict_component_ignored(self):
+        assert [r[0] for r in sf.plan(_bom("junk", {"purl": "pkg:npm/a@1"}))] == ["pkg:npm/a@1"]
+
+    def test_non_distribution_reference_skipped(self):
+        url = "https://mirror.test/a-1.tgz"
+        (_p, dep, _h), = sf.plan(_bom({"purl": "pkg:npm/a@1", "externalReferences": [
+            {"type": "website", "url": "https://a.test/a.tgz"},
+            {"type": "distribution", "url": url}]}))
+        assert dep[3] == url
+
+    def test_stdin(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(_bom())))
+        assert sf.main(["-", "-o", str(tmp_path / "o"), "--cache", str(tmp_path / "c")]) == 0
+
+    def test_progress_log(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(sf.fetchlib, "acquire",
+                            lambda dep, out, cache, hashes, key_by_url: (dep[4], "ok", dep[3]))
+        doc = _bom(*({"purl": f"pkg:cargo/c{i}@1"} for i in range(200)))
+        (tmp_path / "b.json").write_text(json.dumps(doc))
+        assert sf.main([str(tmp_path / "b.json"), "-o", str(tmp_path / "o"),
+                        "--cache", str(tmp_path / "c")]) == 0
+        assert "200/200" in capsys.readouterr().err
