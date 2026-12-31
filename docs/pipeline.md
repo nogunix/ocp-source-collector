@@ -71,8 +71,13 @@ existing per-minor casket if given. Layout and merge rules are in `scripts/lib-m
 # a new z-stream on top of the live per-minor casket
 ./scripts/package.sh -v 4.20.50 --stage-only
 ./scripts/package-minor.sh -m 4.20 --base /srv/sources-ocp4.20 --add 4.20.50=ocp4.20.50/50-out/stage
-# several z-streams at once (what casket-build.sh does with patches the weekly
-# casket-fetch-zstreams.sh already fetched): one mksquashfs for all of them
+# several z-streams at once (what casket-build.sh does with every patch between
+# the live casket and the newest one): one mksquashfs for all of them. Each
+# needs its stage first -- the weekly casket-fetch-zstreams.sh stops at
+# 40-manifest/ and creates no 50-out/stage.
+./scripts/package.sh -v 4.20.47 --stage-only
+./scripts/package.sh -v 4.20.48 --stage-only
+./scripts/package.sh -v 4.20.51 --stage-only
 ./scripts/package-minor.sh -m 4.20 --base /srv/sources-ocp4.20 \
     --add 4.20.47=ocp4.20.47/50-out/stage --add 4.20.48=ocp4.20.48/50-out/stage --add 4.20.51=ocp4.20.51/50-out/stage
 ```

@@ -38,14 +38,17 @@ leftover_stages() {
     find "$w/phase-b-operand/_layered" -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null
 }
 
-# leftover_phase_a_workdirs <work> <registry-json> -> ocp<VER>/ dirs at or
-# below the newest patch of a staged or live phase-a entry of the same minor,
-# i.e. whose casket already exists, so the whole work dir is disposable. "At
-# or below", not "equal": a per-minor casket's fingerprint is only its newest
-# patch, and the intermediate z-streams it absorbed (#46) are never one.
+# leftover_phase_a_workdirs <work> <registry-json> -> ocp<VER>/ dirs whose
+# patch is already in a casket, so the whole work dir is disposable:
+#   - at or below the newest patch of a LIVE phase-a entry of the same minor.
+#     "At or below", not "equal": a per-minor casket's fingerprint is only its
+#     newest patch, and the intermediate z-streams it absorbed (#46) are never
+#     one; everything between live baselines went into the live casket.
+#   - exactly the fingerprint of a STAGED entry. Not the patches below it: a
+#     staged build may still be retired instead of swapped, and then the next
+#     build needs those collected patches again.
 # Patches newer than that are the weekly fetch's pending work
-# (casket-fetch-zstreams.sh) and the next build needs them, so they are never
-# flagged.
+# (casket-fetch-zstreams.sh), never flagged.
 leftover_phase_a_workdirs() {
     local w="$1" json="$2" d ver minor newest
     [[ -n "$json" ]] || return 0
@@ -53,7 +56,7 @@ leftover_phase_a_workdirs() {
     while IFS=$'\t' read -r minor newest; do
         [[ -n "$minor" ]] && top[$minor]="$newest"
     done < <(jq -r '
-        [.[] | select(.status == "live" or .status == "staged") | .fingerprint // empty
+        [.[] | select(.status == "live") | .fingerprint // empty
              | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))]
         | group_by(split(".")[0:2] | join("."))
         | .[] | max_by(split(".") | map(tonumber))
@@ -62,6 +65,10 @@ leftover_phase_a_workdirs() {
         [[ -d "$d" ]] || continue
         d="${d%/}"; ver="${d##*/ocp}"
         [[ "$ver" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || continue
+        if jq -e --arg v "$ver" 'any(.[]; .fingerprint == $v and .status == "staged")' \
+                <<<"$json" >/dev/null 2>&1; then
+            printf '%s\n' "$d"; continue
+        fi
         newest="${top[${ver%.*}]:-}"
         [[ -n "$newest" ]] || continue
         # ver <= newest, numerically

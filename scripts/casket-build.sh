@@ -183,15 +183,23 @@ build_a() {
             add)  merge_args+=(--add "$x=$y"); log "phase a: absorbing live per-patch casket $x ($y)" ;;
         esac
     done <<<"$inputs"
-    # Intermediate z-streams the weekly casket-fetch-zstreams.sh collected
-    # since the live casket was built (#46): newer than anything live, older
-    # than the patch being built. All of them go into this one package-minor
-    # run, so mksquashfs still runs once per minor per build. discover / fetch
-    # / manifest are re-run on each (idempotent, minutes): it retries any
-    # tarball the weekly run failed to fetch.
-    local p pending=() stages=()
-    mapfile -t pending < <(minor_pending_patches "$UNIT" "$(minor_live_newest "$UNIT" "$live")" "$patch")
-    (( ${#pending[@]} )) && log "phase a: absorbing ${#pending[@]} pre-fetched z-stream(s): ${pending[*]}"
+    # Every z-stream between the newest live patch and the one being built
+    # goes into this one package-minor run (#46), so mksquashfs still runs
+    # once per minor per build. Most were already collected by the weekly
+    # casket-fetch-zstreams.sh; the channel is read here too, so one the
+    # weekly run missed is fetched now instead of being skipped for good once
+    # the fingerprint moves past it. discover / fetch / manifest are
+    # idempotent (minutes on a collected patch) and retry any tarball the
+    # weekly run failed to fetch. An unreadable graph stops the build: the
+    # gap could not be seen, and building would close it over.
+    local p newest_live channel="" pending=() stages=()
+    newest_live="$(minor_live_newest "$UNIT" "$live")"
+    if [[ -n "$newest_live" ]]; then
+        channel="$(fetch_patches "$UNIT")" \
+            || die "could not list $UNIT patches from the update graph; refusing to build -- the z-streams between live $newest_live and $patch would be skipped for good"
+    fi
+    mapfile -t pending < <(minor_absorb_patches "$UNIT" "$newest_live" "$patch" "$channel")
+    (( ${#pending[@]} )) && log "phase a: absorbing ${#pending[@]} intermediate z-stream(s): ${pending[*]}"
     for p in "${pending[@]}" "$patch"; do
         run "$SCRIPT_DIR/discover.sh"  -v "$p" -a "$ARCH"
         run "$SCRIPT_DIR/fetch-git.sh" -v "$p" --jobs "$JOBS"

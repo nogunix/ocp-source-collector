@@ -140,9 +140,13 @@ for minor in "${MINORS[@]}"; do
     fi
 done
 
-{
+# errexit is off: a failed write must not be reported as written.
+if {
     echo "# casket-fetch-zstreams run $(date -Is)$( (( APPLY )) || echo ' (dry-run)')"
     printf '%s' "$SUMMARY"
-} > "$STATUS_FILE"
-log "summary written to $STATUS_FILE"
+} > "$STATUS_FILE"; then
+    log "summary written to $STATUS_FILE"
+else
+    log "ERROR: could not write $STATUS_FILE"; FAIL=1
+fi
 exit "$FAIL"

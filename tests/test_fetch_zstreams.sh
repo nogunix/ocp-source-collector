@@ -108,6 +108,13 @@ check "unreadable registry fails the run"     '(( RC != 0 )) && grep -q "4.20 *R
 run --minor 4.2x
 check "a malformed --minor is rejected"       '(( RC != 0 )) && grep -q "bad minor" <<<"$OUT"'
 
+registry "$(entry 1 4.20 live 4.20.46)"
+rm -f "$TMP/state/zstream-fetch.status"; mkdir "$TMP/state/zstream-fetch.status"   # unwritable
+run --minor 4.20
+check "an unwritable status file fails the run" \
+    '(( RC != 0 )) && grep -q "could not write" <<<"$OUT" && ! grep -q "summary written" <<<"$OUT"'
+rmdir "$TMP/state/zstream-fetch.status"
+
 for opt in --minor --arch --jobs; do
     OUT=$(timeout 10 bash "$TMP/scripts/casket-fetch-zstreams.sh" "$opt" 2>&1); RC=$?
     check "a trailing $opt without a value is rejected (no endless loop)" \

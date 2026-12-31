@@ -219,3 +219,27 @@ minor_pending_patches() {
         printf '%s\n' "$p"
     done | sort -t. -k1,1n -k2,2n -k3,3n
 }
+
+# minor_absorb_patches <minor> <after> <before> <channel_patches> -- every
+# <minor>.z patch a phase-a build must package besides <before> (the patch it
+# builds): the union of the channel's patches (<channel_patches>, one per
+# line, from fetch_patches) and the ones already collected under $CASKET_WORK
+# (minor_pending_patches), strictly between <after> (the newest live patch)
+# and <before>, oldest first, each once. The channel half is what keeps a
+# patch the weekly fetch missed (failed, or published after its last run)
+# from being skipped for good once the fingerprint moves past it; the
+# collected half keeps a patch that was pulled from the graph after it was
+# fetched. An empty <after> yields nothing (no baseline, see above).
+minor_absorb_patches() {
+    local minor="$1" after="$2" before="$3" channel="$4" p
+    [[ -n "$after" ]] || return 0
+    {
+        while IFS= read -r p; do
+            minor_patch_ok "$minor" "$p" || continue
+            minor_ver_gt "$p" "$after" || continue
+            minor_ver_gt "$before" "$p" || continue
+            printf '%s\n' "$p"
+        done <<<"$channel"
+        minor_pending_patches "$minor" "$after" "$before"
+    } | sort -u -t. -k1,1n -k2,2n -k3,3n
+}

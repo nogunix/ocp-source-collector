@@ -15,7 +15,7 @@ check() { if eval "$2"; then pass "$1"; else bad "$1"; fi; }
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 W="$T/work"
-mkdir -p "$W/ocp4.20.22/10-git" "$W/ocp4.20.30/10-git" "$W/ocp4.20.19/10-git" "$W/ocp4.20.24/40-manifest" \
+mkdir -p "$W/ocp4.20.22/10-git" "$W/ocp4.20.30/10-git" "$W/ocp4.20.19/10-git" "$W/ocp4.20.24/40-manifest" "$W/ocp4.20.40/40-manifest" \
          "$W/ocp4.22.3/10-git" "$W/ocp4.21.5/50-out/stage" \
          "$W/phase-b/4.20/50-out" "$W/phase-b/4.20/20-git" \
          "$W/phase-b-operand/cnv/4.20/50-out" "$W/phase-b-operand/_layered/4.20/stage" \
@@ -24,6 +24,10 @@ mkdir -p "$W/ocp4.20.22/10-git" "$W/ocp4.20.30/10-git" "$W/ocp4.20.19/10-git" "$
 # ---- functions (sourced without running the checks) -------------------------
 CASKET_WORK="$W" CASKET_DOCTOR_LIB_ONLY=1 source "$DOCTOR"
 set +e +o pipefail
+# The doctor defines its own ok/warn/bad (bad sets FAIL, not fail): put the
+# test's helpers back, or a failed check would print FAIL and still exit 0.
+pass() { printf '  ok   %s\n' "$1"; }
+bad()  { printf '  FAIL %s\n' "$1"; fail=$((fail+1)); }
 
 stages="$(leftover_stages "$W" | sort)"
 check "leftover_stages: ocp<VER>/50-out"            'grep -qx "$W/ocp4.21.5/50-out" <<<"$stages"'
@@ -36,7 +40,8 @@ check "leftover_stages: stage/ inside 50-out pruned" '! grep -q "50-out/" <<<"$s
 
 REG='[{"phase":"a","fingerprint":"4.20.22","status":"live"},
       {"phase":"a","fingerprint":"4.20.30","status":"retired"},
-      {"phase":"a","fingerprint":"4.21.5","status":"staged"}]'
+      {"phase":"a","fingerprint":"4.21.5","status":"staged"},
+      {"phase":"a","fingerprint":"4.20.40","status":"staged"}]'
 wd="$(leftover_phase_a_workdirs "$W" "$REG" | sort)"
 check "phase_a_workdirs: live patch flagged"       'grep -qx "$W/ocp4.20.22" <<<"$wd"'
 check "phase_a_workdirs: staged patch flagged"     'grep -qx "$W/ocp4.21.5" <<<"$wd"'
@@ -44,6 +49,8 @@ check "phase_a_workdirs: retired-only patch not flagged" '! grep -q "ocp4.20.30"
 check "phase_a_workdirs: patch below live (absorbed) flagged" 'grep -qx "$W/ocp4.20.19" <<<"$wd"'
 check "phase_a_workdirs: patch above live (pending fetch) not flagged" '! grep -q "ocp4.20.24" <<<"$wd"'
 check "phase_a_workdirs: minor with nothing live not flagged" '! grep -q "ocp4.22.3" <<<"$wd"'
+check "phase_a_workdirs: below a staged build but above live not flagged" '! grep -q "ocp4.20.30" <<<"$wd"'
+check "phase_a_workdirs: staged fingerprint itself flagged" 'grep -qx "$W/ocp4.20.40" <<<"$wd"'
 check "phase_a_workdirs: empty registry -> nothing" '[[ -z "$(leftover_phase_a_workdirs "$W" "")" ]]'
 
 check "fs_mount_of: existing path"   '[[ -n "$(fs_mount_of "$W")" ]]'
