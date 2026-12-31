@@ -21,6 +21,27 @@ latest_patch_in_graph() {
         | max_by(split(".") | map(tonumber)) // empty' 2>/dev/null
 }
 
+patches_in_graph() {
+    # stdin: update-graph JSON for one channel. Prints every GA patch of minor
+    # $1, one per line, oldest first (same filter as latest_patch_in_graph).
+    jq -r --arg p "$1." '
+        [.nodes[]?.version | strings | select(startswith($p) and (test("^[0-9]+\\.[0-9]+\\.[0-9]+$")))]
+        | unique | sort_by(split(".") | map(tonumber)) | .[]' 2>/dev/null
+}
+
+fetch_patches() {
+    # every GA patch in a minor's stable channel, oldest first; prints nothing
+    # and returns non-zero when the graph does not answer. Graph only: the
+    # mirror's release.txt (fetch_patch's fallback) names one patch, so it
+    # cannot list the intermediate patches this is for (#46).
+    local minor="$1" out
+    out=$(curl -fsSL --max-time 10 -H 'Accept: application/json' \
+            "${UPGRADE_GRAPH_URL}?channel=stable-${minor}&arch=amd64" 2>/dev/null \
+        | patches_in_graph "$minor") || out=""
+    [[ -n "$out" ]] || return 1
+    printf '%s\n' "$out"
+}
+
 fetch_patch() {
     # current latest patch for a minor's stable channel; prints nothing and
     # returns non-zero when no source answers.

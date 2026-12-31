@@ -1,0 +1,30 @@
+# Weekly Phase A z-stream fetch (#46): discover / fetch-git / manifest for
+# every z-stream newer than the minor's live casket, nothing else -- no stage,
+# no mksquashfs, no registry entry, no swap. The next casket-build.sh --phase a
+# (casket-auto-update.service, every 3 weeks) packages them together with the
+# newest patch in one package-minor.sh run. Fired weekly by the companion
+# .timer; fine to start by hand at any time.
+# Install (user unit, no root):
+#   ln -s $CASKET_WORK/systemd/casket-fetch-zstreams.service ~/.config/systemd/user/
+#   ln -s $CASKET_WORK/systemd/casket-fetch-zstreams.timer   ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now casket-fetch-zstreams.timer
+[Unit]
+Description=casket-ocp weekly Phase A z-stream fetch (no packaging)
+
+[Service]
+Type=oneshot
+# oc lives in ~/bin on this host (discover.sh needs it); user units don't
+# inherit the login shell profile.
+Environment=PATH=%h/bin:/usr/local/bin:/usr/bin:/bin
+# CASKET_GIT_STORE comes from here. Without it every fetched patch keeps full
+# tarball copies under ocp<patch>/10-git on the root fs instead of links into
+# the shared store. Same file as casket-auto-update.service; no "-" prefix, so
+# a missing file stops the unit instead of silently filling the root fs.
+EnvironmentFile=%h/.config/casket/build.env
+ExecStart=%h/ocp-source-collector/scripts/casket-fetch-zstreams.sh --apply
+# ~1-4 min per minor with the git store warm; a minor that fell several
+# patches behind takes longer. Generous, but far from the build's budgets.
+TimeoutStartSec=6h
+Nice=10
+IOSchedulingClass=idle

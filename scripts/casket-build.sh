@@ -183,19 +183,31 @@ build_a() {
             add)  merge_args+=(--add "$x=$y"); log "phase a: absorbing live per-patch casket $x ($y)" ;;
         esac
     done <<<"$inputs"
-    run "$SCRIPT_DIR/discover.sh"  -v "$patch" -a "$ARCH"
-    run "$SCRIPT_DIR/fetch-git.sh" -v "$patch" --jobs "$JOBS"
-    run "$SCRIPT_DIR/manifest.sh"  -v "$patch"
-    run "$SCRIPT_DIR/package.sh"   -v "$patch" --stage-only
+    # Intermediate z-streams the weekly casket-fetch-zstreams.sh collected
+    # since the live casket was built (#46): newer than anything live, older
+    # than the patch being built. All of them go into this one package-minor
+    # run, so mksquashfs still runs once per minor per build. discover / fetch
+    # / manifest are re-run on each (idempotent, minutes): it retries any
+    # tarball the weekly run failed to fetch.
+    local p pending=() stages=()
+    mapfile -t pending < <(minor_pending_patches "$UNIT" "$(minor_live_newest "$UNIT" "$live")" "$patch")
+    (( ${#pending[@]} )) && log "phase a: absorbing ${#pending[@]} pre-fetched z-stream(s): ${pending[*]}"
+    for p in "${pending[@]}" "$patch"; do
+        run "$SCRIPT_DIR/discover.sh"  -v "$p" -a "$ARCH"
+        run "$SCRIPT_DIR/fetch-git.sh" -v "$p" --jobs "$JOBS"
+        run "$SCRIPT_DIR/manifest.sh"  -v "$p"
+        run "$SCRIPT_DIR/package.sh"   -v "$p" --stage-only
+        merge_args+=(--add "$p=$(version_dir "$p")/50-out/stage")
+        stages+=("$(version_dir "$p")/50-out")
+    done
     run "$SCRIPT_DIR/package-minor.sh" -m "$UNIT" "${merge_args[@]}" \
-        --add "$patch=$(version_dir "$patch")/50-out/stage" \
         -o "$OUT_DIR" --artifact-out "$ARTIFACT_FILE"
     (( APPLY )) || return 0
     # The fingerprint stays the newest patch, so casket-check.sh compares the
     # minor's casket against the channel exactly as before.
     register "$patch" "$(artifact_path_from "$ARTIFACT_FILE" \
         "$OUT_DIR/casket-$(date -u +%Y%m%d)-ocp${UNIT}.$(casket_ext)")" "$mount_path"
-    reclaim "$(version_dir "$patch")/50-out"
+    reclaim "${stages[@]}"
 }
 
 build_b() {

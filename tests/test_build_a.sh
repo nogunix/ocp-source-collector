@@ -57,6 +57,30 @@ build
 { (( RC == 0 )) && has "package-minor.sh -m 4.20 --base $TMP/srv/sources-ocp4.20 --add 4.20.51="; } \
     && pass "base is the live per-minor casket" || { bad "base is the live per-minor casket"; echo "$OUT" | sed 's/^/       /'; }
 
+echo "# z-streams pre-fetched by casket-fetch-zstreams.sh are absorbed (#46)"
+for p in 4.20.48 4.20.50 4.20.505 4.20.52 4.21.3; do
+    mkdir -p "$TMP/ocp$p/40-manifest"; echo '{}' > "$TMP/ocp$p/40-manifest/MANIFEST.json"
+done
+mkdir -p "$TMP/ocp4.20.47/40-manifest"   # fetch never finished: no MANIFEST.json
+registry "$(entry 3 live 4.20.46 "$TMP/srv/sources-ocp4.20")"
+build
+{ (( RC == 0 )) \
+  && has "--base $TMP/srv/sources-ocp4.20 --add 4.20.48=$TMP/ocp4.20.48/50-out/stage --add 4.20.50=$TMP/ocp4.20.50/50-out/stage --add 4.20.51=$TMP/ocp4.20.51/50-out/stage -o" \
+  && has "package.sh -v 4.20.48 --stage-only" && has "fetch-git.sh -v 4.20.50" \
+  && has "absorbing 2 pre-fetched z-stream(s): 4.20.48 4.20.50"; } \
+    && pass "fetched patches between live and current go into one package-minor run" \
+    || { bad "fetched patches between live and current go into one package-minor run"; echo "$OUT" | sed 's/^/       /'; }
+{ ! has "4.20.47" && ! has "4.20.52" && ! has "4.20.505" && ! has "4.21.3"; } \
+    && pass "unfinished, newer-than-current and other-minor fetches are left out" \
+    || { bad "unfinished, newer-than-current and other-minor fetches are left out"; echo "$OUT" | sed 's/^/       /'; }
+
+registry "$(entry 3 live 4.20.49 "$TMP/srv/sources-ocp4.20")"
+build
+{ (( RC == 0 )) && has "--add 4.20.50=" && ! has "4.20.48"; } \
+    && pass "a patch at or below the newest live one is never re-added" \
+    || { bad "a patch at or below the newest live one is never re-added"; echo "$OUT" | sed 's/^/       /'; }
+rm -rf "$TMP"/ocp4.2*
+
 echo "# refusals that keep a patch from being dropped"
 registry "$(entry 3 live 4.20.49 "$TMP/srv/sources-ocp4.20")" \
          "$(entry 4 staged 4.20.50 "$TMP/srv/sources-ocp4.20")"

@@ -15,7 +15,8 @@ check() { if eval "$2"; then pass "$1"; else bad "$1"; fi; }
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 W="$T/work"
-mkdir -p "$W/ocp4.20.22/10-git" "$W/ocp4.20.30/10-git" "$W/ocp4.21.5/50-out/stage" \
+mkdir -p "$W/ocp4.20.22/10-git" "$W/ocp4.20.30/10-git" "$W/ocp4.20.19/10-git" "$W/ocp4.20.24/40-manifest" \
+         "$W/ocp4.22.3/10-git" "$W/ocp4.21.5/50-out/stage" \
          "$W/phase-b/4.20/50-out" "$W/phase-b/4.20/20-git" \
          "$W/phase-b-operand/cnv/4.20/50-out" "$W/phase-b-operand/_layered/4.20/stage" \
          "$W/phase-a-rpm/50-out" "$W/state" "$W/config"
@@ -40,6 +41,9 @@ wd="$(leftover_phase_a_workdirs "$W" "$REG" | sort)"
 check "phase_a_workdirs: live patch flagged"       'grep -qx "$W/ocp4.20.22" <<<"$wd"'
 check "phase_a_workdirs: staged patch flagged"     'grep -qx "$W/ocp4.21.5" <<<"$wd"'
 check "phase_a_workdirs: retired-only patch not flagged" '! grep -q "ocp4.20.30" <<<"$wd"'
+check "phase_a_workdirs: patch below live (absorbed) flagged" 'grep -qx "$W/ocp4.20.19" <<<"$wd"'
+check "phase_a_workdirs: patch above live (pending fetch) not flagged" '! grep -q "ocp4.20.24" <<<"$wd"'
+check "phase_a_workdirs: minor with nothing live not flagged" '! grep -q "ocp4.22.3" <<<"$wd"'
 check "phase_a_workdirs: empty registry -> nothing" '[[ -z "$(leftover_phase_a_workdirs "$W" "")" ]]'
 
 check "fs_mount_of: existing path"   '[[ -n "$(fs_mount_of "$W")" ]]'

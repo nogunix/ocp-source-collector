@@ -113,6 +113,38 @@ List artifacts awaiting swap with `cat state/auto-update.status` or `python3 scr
 
 **A replacement swap refuses a staged build older than live** (since 2026-09-25). The staged entry chosen is always the highest `entry_id`, so a staged build left over from an earlier run would otherwise be swapped in as a silent downgrade. When staged and live share a mount path and staged `built_at` is older, `casket-swap.sh` stops, in dry-run too, and names the entry to retire. Pass `--allow-older` for a deliberate rollback. The dry-run output also shows both build times and lists any other staged entries for the unit, which are never swapped. For a-rpm / b / b-operand, `--apply` retires them as superseded (since 2026-11-13; before that they piled up, e.g. 8 b-operand builds on 2026-11-11, and `casket-cleanup.sh` cannot reclaim a `staged` entry). Phase A is no longer exempt from either (#40): it replaces its per-minor casket in place like the other phases.
 
+## Weekly Phase A z-stream fetch (casket-fetch-zstreams, #46)
+
+z-streams ship about weekly, but the Phase A build runs every 3 weeks. Before #46 each build packaged only the channel's newest patch, so the patches in between (e.g. `4.20.47`–`4.20.50` between `4.20.46` and `4.20.51`) never reached `by-ocp/`. Running the full build weekly is not the answer: `package-minor.sh` (`mksquashfs -comp xz`) is 80–90% of its time, while discover + fetch + manifest take ~1–4 min per minor with `$CASKET_GIT_STORE` set. So the two halves run on different cadences:
+
+```
+systemd/casket-fetch-zstreams.service  → scripts/casket-fetch-zstreams.sh --apply
+systemd/casket-fetch-zstreams.timer    Wakes up every Thursday 06:00 (really weekly, no interval guard)
+state/zstream-fetch.status             Per-minor summary of the latest run
+```
+
+- **Weekly fetch** (`casket-fetch-zstreams.sh`): for each minor in `config/minors.txt`, every GA patch of `stable-<minor>` (update graph) newer than the newest patch the minor's live casket holds gets `discover.sh` → `fetch-git.sh` → `manifest.sh`, up to `ocp<patch>/40-manifest/MANIFEST.json`. No stage, no mksquashfs, no registry entry, no swap, no OpenGrok re-index. A patch whose MANIFEST.json exists is skipped; a minor with nothing live is skipped (its first build takes the newest patch).
+- **3-weekly build absorbs them** (`casket-build.sh --phase a`): every fetched patch strictly between the newest live patch and the patch being built is re-run through discover/fetch/manifest (idempotent; retries tarballs the weekly run failed to fetch), staged with `package.sh --stage-only`, and passed with the new patch to **one** `package-minor.sh` run. The registry fingerprint stays the newest patch. All absorbed `50-out/` stages are reclaimed after registration.
+
+Things worth knowing:
+
+- **Self-healing.** The fetch takes "everything newer than live", not "the newest patch", so a skipped week (lock held by a build, host down, graph unreachable) is caught up by the next one. It shares `state/auto-update.lock`; when a build holds it, the fetch logs `skipping` and exits 0.
+- **Nothing at or below the newest live patch is ever absorbed**, so an `ocp<patch>/` left over from a retired per-patch build is not resurrected into the casket.
+- **Disk.** A build that absorbs N patches holds N+1 stages on the work fs at once until it reclaims them. Watch free space when a minor has fallen many patches behind. `casket-doctor.sh --build` flags `ocp<patch>/` dirs at or below the newest live/staged patch of their minor as disposable; pending ones (newer than that) are not flagged, because the next build needs them.
+- Exit is non-zero (unit shows failed) when a minor's graph or the registry was unreadable or a patch produced no MANIFEST.json. Failed individual tarballs only show in the status line (`tarball-fails=`): the build retries them, and a tarball that can never be fetched must not turn every weekly run red.
+
+```bash
+./scripts/casket-fetch-zstreams.sh                 # dry-run: what would be fetched
+./scripts/casket-fetch-zstreams.sh --apply --minor 4.20
+cat state/zstream-fetch.status
+
+# Installation (one-time)
+ln -s $CASKET_WORK/systemd/casket-fetch-zstreams.service ~/.config/systemd/user/
+ln -s $CASKET_WORK/systemd/casket-fetch-zstreams.timer   ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now casket-fetch-zstreams.timer
+```
+
 ## Upstream link-health check (upstream-link-check)
 
 A weekly early warning for sources that could no longer be **re-fetched** from upstream (deleted, renamed or private repo; removed tag). Content that is already collected stays safe inside the caskets. Runs on casket-host since 2026-09-23. Before that it was a GitHub Actions job, but `state/` is not in the public repo, so the job never had a manifest to read.

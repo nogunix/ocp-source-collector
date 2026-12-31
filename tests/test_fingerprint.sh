@@ -82,6 +82,15 @@ eq "graph: empty node list -> nothing" "" "$(echo '{"nodes":[]}' | latest_patch_
 eq "graph: non-JSON (error page) -> nothing" "" "$(echo '<html>502</html>' | latest_patch_in_graph 5.0)"
 eq "graph: empty input -> nothing" "" "$(latest_patch_in_graph 5.0 < /dev/null)"
 
+# --- patches_in_graph ----------------------------------------------------------
+eq "graph: all patches of the minor, numeric order" \
+   "4.22.9,4.22.10,4.22.22," "$(patches_in_graph 4.22 < "$TMP/num.json" | tr '\n' ,)"
+eq "graph: all patches skip previous minor and pre-releases" \
+   "5.0.0,5.0.1," "$(patches_in_graph 5.0 < "$TMP/graph.json" | tr '\n' ,)"
+eq "graph: all patches deduped" "4.22.1," \
+   "$(echo '{"nodes":[{"version":"4.22.1"},{"version":"4.22.1"}]}' | patches_in_graph 4.22 | tr '\n' ,)"
+eq "graph: all patches on non-JSON -> nothing" "" "$(echo '<html>' | patches_in_graph 4.22)"
+
 # --- fetch_patch: graph first, mirror fallback --------------------------------
 # curl is stubbed per case: GRAPH_BODY / MIRROR_BODY are what each endpoint
 # returns; "FAIL" makes that endpoint fail like a network error.
@@ -111,6 +120,14 @@ got=$(set -o pipefail; fetch_patch 5.0); rc=$?
 eq "fetch_patch: both down -> empty" "" "$got"
 if (( rc != 0 )); then pass "fetch_patch: both down -> non-zero (callers' '|| continue')"
 else bad "fetch_patch: both down -> non-zero (callers' '|| continue')"; fi
+
+# --- fetch_patches: graph only (the mirror names a single patch) -------------
+GRAPH_BODY=$(cat "$TMP/num.json") MIRROR_BODY="$MIRROR_TXT"
+eq "fetch_patches: every patch from the graph" "4.22.9,4.22.10,4.22.22," "$(fetch_patches 4.22 | tr '\n' ,)"
+GRAPH_BODY=FAIL MIRROR_BODY="$MIRROR_TXT"
+got=$(fetch_patches 4.22); rc=$?
+eq "fetch_patches: graph down -> empty (no mirror fallback)" "" "$got"
+if (( rc != 0 )); then pass "fetch_patches: graph down -> non-zero"; else bad "fetch_patches: graph down -> non-zero"; fi
 
 # --- phase_a_rpm_fingerprint: all-or-nothing ----------------------------------
 # A failed fetch for one minor must yield empty + non-zero (-> UNREACHABLE),
