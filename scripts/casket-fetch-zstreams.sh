@@ -41,12 +41,15 @@ source "$SCRIPT_DIR/lib-minor.sh"
 set +e +o pipefail
 
 APPLY=0; ARCH=x86_64; JOBS=6; MINORS=()
+# set +e is in effect: a bare `shift 2` with one argument left fails without
+# shifting and the loop would spin forever, so a missing value dies here.
+needval() { (( $2 >= 2 )) || die "$1 needs a value"; }
 while (( $# )); do
     case "$1" in
         --apply) APPLY=1; shift ;;
-        --minor) MINORS+=("${2:-}"); shift 2 ;;
-        --arch)  ARCH="${2:-}"; shift 2 ;;
-        --jobs)  JOBS="${2:-}"; shift 2 ;;
+        --minor) needval "$1" $#; MINORS+=("$2"); shift 2 ;;
+        --arch)  needval "$1" $#; ARCH="$2"; shift 2 ;;
+        --jobs)  needval "$1" $#; JOBS="$2"; shift 2 ;;
         -h|--help)
             echo "casket-fetch-zstreams.sh [--apply] [--minor M]... [--arch A] [--jobs N]"
             echo "  default: dry-run; --minor defaults to every minor in config/minors.txt"

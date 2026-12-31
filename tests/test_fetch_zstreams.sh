@@ -108,6 +108,12 @@ check "unreadable registry fails the run"     '(( RC != 0 )) && grep -q "4.20 *R
 run --minor 4.2x
 check "a malformed --minor is rejected"       '(( RC != 0 )) && grep -q "bad minor" <<<"$OUT"'
 
+for opt in --minor --arch --jobs; do
+    OUT=$(timeout 10 bash "$TMP/scripts/casket-fetch-zstreams.sh" "$opt" 2>&1); RC=$?
+    check "a trailing $opt without a value is rejected (no endless loop)" \
+        '(( RC != 0 && RC != 124 )) && grep -qF -- "$opt needs a value" <<<"$OUT"'
+done
+
 if (( fail )); then
     printf '\n%d test(s) failed\n' "$fail"; exit 1
 fi
