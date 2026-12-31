@@ -15,6 +15,7 @@ import shutil
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -63,12 +64,20 @@ def extract(blob, dest, strip, url):
     strip="go": a module zip has every entry under "<module>@<version>/", which
     contains slashes, so a plain strip-1 would leave github.com/... in the way.
     strip="1": drop one leading directory (crate/npm/sdist convention).
+    strip="auto": drop a leading directory only when EVERY member sits under
+    the same one, and pick zip vs tar by content, not by URL. For archives
+    whose shape nobody vouches for (a URL taken from an SBOM).
     """
     tmp = dest + ".tmp"
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp, exist_ok=True)
     try:
-        if url.endswith(".zip") or strip == "go":
+        path = urllib.parse.urlsplit(url).path      # ignore ?query / #frag
+        if strip == "auto":
+            is_zip = zipfile.is_zipfile(io.BytesIO(blob))
+        else:
+            is_zip = path.endswith(".zip") or strip == "go"
+        if is_zip:
             with zipfile.ZipFile(io.BytesIO(blob)) as z:
                 names = [n for n in z.namelist() if n]
                 prefix = ""
@@ -82,6 +91,8 @@ def extract(blob, dest, strip, url):
                         prefix = first[:slash + 1]
                 elif strip == "1" and names:
                     prefix = names[0].split("/", 1)[0] + "/"
+                elif strip == "auto":
+                    prefix = _common_top([n for n in names if not n.endswith("/")])
                 for n in names:
                     if n.endswith("/"):
                         continue
@@ -95,11 +106,19 @@ def extract(blob, dest, strip, url):
         else:
             mode = "r:*"
             with tarfile.open(fileobj=io.BytesIO(blob), mode=mode) as t:
-                for m in t.getmembers():
+                members = t.getmembers()
+                top = _common_top([m.name for m in members
+                                   if m.isfile()]) if strip == "auto" else ""
+                for m in members:
                     if not (m.isfile() or m.isdir()):
                         continue
                     parts = m.name.split("/")
-                    rel = "/".join(parts[1:]) if strip == "1" else m.name
+                    if strip == "1":
+                        rel = "/".join(parts[1:])
+                    elif top:
+                        rel = m.name[len(top):] if m.name.startswith(top) else ""
+                    else:
+                        rel = m.name
                     # an absolute member name would make join() discard tmp
                     if not rel or rel.startswith("/") or ".." in parts:
                         continue
@@ -120,6 +139,14 @@ def extract(blob, dest, strip, url):
         raise
 
 
+def _common_top(names):
+    """"top/" when every name lives under that one directory, else ""."""
+    tops = {n.split("/", 1)[0] for n in names if n}
+    if len(tops) != 1 or not all("/" in n.strip("/") for n in names if n):
+        return ""
+    return tops.pop() + "/"
+
+
 class HashMismatch(Exception):
     """The downloaded archive does not match the digest the caller expected."""
 
@@ -132,13 +159,18 @@ def check_hashes(blob, hashes):
             raise HashMismatch(f"{alg} {got} != {want}")
 
 
-def acquire(dep, store, cache, hashes=None):
+def acquire(dep, store, cache, hashes=None, key_by_url=False):
     """Download (cached) + extract one dep into the shared store.
 
     hashes: optional [(hashlib name, hex digest)] the archive must match. A
     cached blob that fails is dropped and fetched again once; a fresh download
     that fails is never cached or extracted (status failed:HashMismatch). An
     already-extracted <store>/<dest> is trusted as-is -- it is not re-hashed.
+
+    key_by_url: also key the raw-download cache on the URL, for callers whose
+    URL for a dest can vary between runs (sbom-fetch takes URLs from the SBOM).
+    collect-deps leaves it off: its URL is a function of dest, and changing
+    the key would orphan the production cache.
     """
     eco, name, version, url, dest, strip = dep
     # Both checks run before dest touches the filesystem: join(store, "") is the
@@ -159,7 +191,10 @@ def acquire(dep, store, cache, hashes=None):
         if eco == "pypi" and url == "pypi-api":
             url, kind = pypi_sdist_url(name, version)
         # safe_dest() above makes this one plain filename inside the cache
-        cache_key = dest.replace("/", "_") + (".zip" if strip == "go" else ".tar.gz")
+        cache_key = dest.replace("/", "_")
+        if key_by_url:
+            cache_key += "-" + hashlib.sha256(url.encode()).hexdigest()[:16]
+        cache_key += ".zip" if strip == "go" else ".tar.gz"
         cpath = os.path.join(cache, cache_key)
         blob = None
         if os.path.exists(cpath):

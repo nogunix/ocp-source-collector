@@ -311,3 +311,102 @@ class TestMain:
         rep = tmp_path / "r.tsv"
         self._run(tmp_path, _bom(), {}, "--report", str(rep))
         assert rep.exists() and not os.path.exists(tmp_path / "out/REPORT.tsv")
+
+
+# --------------------------------------------- review findings (regressions)
+class TestReviewFindings:
+    _run = TestMain._run
+
+    def test_duplicate_rows_each_report_their_own_verification(self, tmp_path):
+        crate = _targz({"a": "b"})
+        url = deplib.CRATES_IO.format(n="x", v="1")
+        good = [{"alg": "SHA-256", "content": hashlib.sha256(crate).hexdigest()}]
+        doc = _bom({"purl": "pkg:cargo/x@1", "hashes": good},
+                   {"purl": "pkg:cargo/x@1?arch=a"})          # same dest, no digest
+        assert self._run(tmp_path, doc, {url: crate})[0] == 0
+        rep = _report(tmp_path / "out/REPORT.tsv")
+        assert rep["pkg:cargo/x@1"][6] == "yes"
+        assert rep["pkg:cargo/x@1?arch=a"][6] == "no-hash"
+
+    def test_duplicate_rows_with_conflicting_digests_fail(self, tmp_path):
+        crate = _targz({"a": "b"})
+        url = deplib.CRATES_IO.format(n="x", v="1")
+        doc = _bom({"purl": "pkg:cargo/x@1",
+                    "hashes": [{"alg": "SHA-256", "content": hashlib.sha256(crate).hexdigest()}]},
+                   {"purl": "pkg:cargo/x@1?arch=a",
+                    "hashes": [{"alg": "SHA-256", "content": "00" * 32}]})
+        assert self._run(tmp_path, doc, {url: crate})[0] == 1
+        assert not (tmp_path / "out/crates/x-1").exists()
+
+    def test_ignore_sbom_urls_also_ignores_download_url(self):
+        purl = "pkg:cargo/serde@1.0.0?download_url=https://evil.test/x.tar.gz"
+        (_p, dep, _h), = sf.plan(_bom({"purl": purl}), use_sbom_urls=False)
+        assert dep[3] == deplib.CRATES_IO.format(n="serde", v="1.0.0")
+
+    def test_plain_http_override_refused(self):
+        dep = purllib.to_dep("pkg:cargo/serde@1.0.0?download_url=http://evil.test/x.tar.gz")
+        assert dep[3].startswith("https://static.crates.io/")
+
+    def test_cache_is_keyed_on_url(self, tmp_path):
+        dist = "https://mirror.test/x-1.tar.gz"
+        derived = deplib.CRATES_IO.format(n="x", v="1")
+        doc = _bom({"purl": "pkg:cargo/x@1",
+                    "externalReferences": [{"type": "distribution", "url": dist}]})
+        self._run(tmp_path, doc, {dist: _targz({"from": "mirror"})})
+        sbom = tmp_path / "bom.json"
+        srv = _serve({derived: _targz({"from": "registry"})})
+        with patch("urllib.request.urlopen", srv):
+            sf.main([str(sbom), "-o", str(tmp_path / "out2"), "--cache",
+                     str(tmp_path / "cache"), "--ignore-sbom-urls"])
+        assert srv.seen == [derived]
+        assert (tmp_path / "out2/crates/x-1/from").read_text() == "registry"
+
+    def test_zip_url_with_query_string(self, tmp_path):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("top/a.txt", "hi")
+        fetchlib.extract(buf.getvalue(), str(tmp_path / "o"), "1",
+                         "https://h.test/p-1.zip?sig=abc")
+        assert (tmp_path / "o/a.txt").read_text() == "hi"
+
+    def test_golang_override_tarball(self, tmp_path):
+        url = "https://h.test/m-v1.0.0.tar.gz"
+        doc = _bom({"purl": f"pkg:golang/example.com/m@v1.0.0?download_url={url}"})
+        assert self._run(tmp_path, doc, {url: _targz({"go.mod": "module m"},
+                                                     top="m-1.0.0")})[0] == 0
+        assert (tmp_path / "out/go/example.com/m@v1.0.0/go.mod").exists()
+
+    def test_auto_strip_keeps_flat_archive_whole(self, tmp_path):
+        # unknown types and every override unpack with "auto", never a blind "1"
+        assert purllib.to_dep("pkg:generic/foo@1.0", "https://h.test/f.tar.gz")[5] == "auto"
+        blob = _targz({"a.c": "1", "b.c": "2", "src/x.c": "3"}, top="")
+        fetchlib.extract(blob, str(tmp_path / "o"), "auto", "https://h.test/f.tar.gz")
+        assert sorted(p.relative_to(tmp_path / "o").as_posix()
+                      for p in (tmp_path / "o").rglob("*.c")) == ["a.c", "b.c", "src/x.c"]
+
+    def test_auto_strip_zip_with_directory_entries(self, tmp_path):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("repo-v1/", "")
+            z.writestr("repo-v1/a.txt", "hi")
+        fetchlib.extract(buf.getvalue(), str(tmp_path / "o"), "auto", "https://h.test/x.zip")
+        assert (tmp_path / "o/a.txt").read_text() == "hi"
+
+    def test_component_hash_kept_when_distribution_is_the_registry_url(self, tmp_path):
+        url = deplib.CRATES_IO.format(n="x", v="1")
+        doc = _bom({"purl": "pkg:cargo/x@1",
+                    "hashes": [{"alg": "SHA-256", "content": "00" * 32}],
+                    "externalReferences": [{"type": "distribution", "url": url}]})
+        (_p, dep, hashes), = sf.plan(doc)
+        assert dep[3] == url and dep[5] == "1" and hashes == [("sha256", "00" * 32)]
+        assert self._run(tmp_path, doc, {url: _targz({"a": "b"})})[0] == 1
+        assert _report(tmp_path / "out/REPORT.tsv")["pkg:cargo/x@1"][5] == \
+            "failed:HashMismatch"
+
+    def test_go_stdlib_and_devel_are_unsupported(self, tmp_path):
+        doc = _bom({"purl": "pkg:golang/stdlib@go1.22.5"},
+                   {"purl": "pkg:golang/example.com/app@%28devel%29"})
+        rc, srv = self._run(tmp_path, doc, {})
+        assert rc == 0 and srv.seen == []
+        rep = _report(tmp_path / "out/REPORT.tsv")
+        assert {r[5] for r in rep.values()} == {"unsupported"}

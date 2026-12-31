@@ -13,9 +13,11 @@ as a casket's deps/, so one shared store serves both.
   github  pkg:github/owner/repo@<ref>       -> github archive tarball
 
 A `download_url` qualifier, or a caller-supplied distribution URL (CycloneDX
-externalReferences), overrides the derived URL when it is an archive
-fetchlib can unpack. Anything else comes back with an empty dest, which
-acquire() reports as `unsupported`.
+externalReferences), overrides the derived URL when it is an https archive
+fetchlib can unpack. An override is unpacked with strip="auto": nothing
+vouches for its shape. Anything else comes back with an empty dest, which
+acquire() reports as `unsupported` -- including Go's `stdlib` and
+non-module versions such as syft's `(devel)` main module.
 
 Pure: no network, no fs.
 """
@@ -69,44 +71,57 @@ def parse(purl):
 
 
 def usable_url(url):
-    return bool(url) and url.startswith(("https://", "http://")) and \
-        url.split("?", 1)[0].lower().endswith(_ARCHIVE_EXT)
+    """https, and an archive extension extract() handles (query ignored).
+
+    Plain http is refused: an override URL usually carries no digest, so
+    transport security is the only integrity it gets.
+    """
+    return isinstance(url, str) and url.startswith("https://") and \
+        url.split("#", 1)[0].split("?", 1)[0].lower().endswith(_ARCHIVE_EXT)
 
 
-def to_dep(purl, distribution_url=None):
+def to_dep(purl, distribution_url=None, use_qualifier=True):
     """Dep tuple for one PURL; dest "" (-> unsupported) when it cannot be fetched.
 
-    Raises PurlError only for a string that is not a PURL at all.
+    use_qualifier=False ignores a `download_url` qualifier (the caller does
+    not trust URLs written in the SBOM). Raises PurlError only for a string
+    that is not a PURL at all.
     """
     ptype, ns, name, version, quals, _sub = parse(purl)
     eco = ECO.get(ptype, ptype)
     full = f"{ns}/{name}" if ns else name
-    override = next((u for u in (quals.get("download_url"), distribution_url)
-                     if usable_url(u)), None)
+    cands = (quals.get("download_url") if use_qualifier else None, distribution_url)
+    override = next((u for u in cands if usable_url(u)), None)
 
     if not version:
         return (eco, full, "", "", "", "0")          # nothing pinned to fetch
     if ptype == "golang":
+        # the toolchain (pkg:golang/stdlib@go1.22.5) and a binary's own main
+        # module (@(devel)) are not on the module proxy; real versions are v*
+        if full == "stdlib" or not version.startswith("v"):
+            return ("go", full, version, "", "", "0")
+        if override:
+            return ("go", full, version, override, f"go/{full}@{version}", "auto")
         url = f"{deplib.GOPROXY}/{deplib.go_escape(full)}/@v/{deplib.go_escape(version)}.zip"
-        return ("go", full, version, override or url, f"go/{full}@{version}", "go")
+        return ("go", full, version, url, f"go/{full}@{version}", "go")
     if ptype == "cargo":
         url = deplib.CRATES_IO.format(n=name, v=version)
         return ("crates", name, version, override or url,
-                f"crates/{name}-{version}", "1")
+                f"crates/{name}-{version}", "auto" if override else "1")
     if ptype == "npm":
         # sbomlib encodes the scope's "@"; tolerate a namespace given without it
         if ns and not ns.startswith("@"):
             full = f"@{ns}/{name}"
         return ("npm", full, version, override or deplib.npm_tarball_url(full, version),
-                f"npm/{full}@{version}", "1")
+                f"npm/{full}@{version}", "auto" if override else "1")
     if ptype == "pypi":
         return ("pypi", name, version, override or "pypi-api",
-                f"pypi/{name}-{version}", "1")
+                f"pypi/{name}-{version}", "auto" if override else "1")
     if ptype == "github" and ns:
         url = f"{deplib.GITHUB_PREFIX}{ns}/{name}/archive/{version}.tar.gz"
         return ("github", full, version, override or url,
-                f"github/{full}@{version}", "1")
+                f"github/{full}@{version}", "auto" if override else "1")
     if override:
         # unknown type, but the SBOM says where its archive lives
-        return (eco, full, version, override, f"{ptype}/{full}@{version}", "1")
+        return (eco, full, version, override, f"{ptype}/{full}@{version}", "auto")
     return (eco, full, version, "", "", "0")

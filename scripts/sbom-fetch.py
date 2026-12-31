@@ -17,9 +17,12 @@ so the output has a casket's deps/ layout:
   <out>/REPORT.tsv                   purl | ecosystem | name | version | dir | status | verified | url
 
 Supported PURL types: golang, cargo, npm, pypi, github. Any other type is
-fetched only when the SBOM names an archive URL for it (download_url
+fetched only when the SBOM names an https archive URL for it (download_url
 qualifier or a `distribution` externalReference); otherwise it is reported
-`unsupported`. Components without a version are reported `unpinned`.
+`unsupported`, as are Go's `stdlib` and non-module versions like `(devel)`.
+Components without a version are reported `unpinned`. --ignore-sbom-urls
+ignores both kinds of SBOM-named URL. Archives from SBOM-named URLs are
+unpacked by content, stripping a top directory only when every entry shares it.
 
 Integrity (REPORT.tsv `verified`):
   yes       matched a digest from the SBOM before anything was unpacked
@@ -28,10 +31,12 @@ Integrity (REPORT.tsv `verified`):
 A mismatch is never unpacked (status failed:HashMismatch). Component-level
 `hashes` are trusted only where their meaning is the registry archive itself
 (cargo .crate sha256, npm tarball integrity) and the URL is the derived one;
-digests on a distribution externalReference always apply to that URL.
+digests on a distribution externalReference always apply to that URL. When
+several components name one archive, it must match all of their digests,
+and each row's `verified` reflects only its own.
 
 Re-running is cheap: finished dirs are skipped and raw downloads are cached
-under --cache (default $XDG_CACHE_HOME/sbom-fetch).
+under --cache (default $XDG_CACHE_HOME/sbom-fetch), keyed on dest + URL.
 
 Exit status: 0 when every fetchable package landed, 1 when any fetch failed,
 2 on unreadable input.
@@ -105,21 +110,22 @@ def plan(doc, types=None, use_sbom_urls=True):
                 if ref.get("type") == "distribution" and purllib.usable_url(ref.get("url")):
                     dist, dist_hashes = ref["url"], _hashes(ref.get("hashes"))
                     break
-        dep = purllib.to_dep(purl, dist)
+        derived = purllib.to_dep(purl, None, use_qualifier=False)[3]
+        dist_is_derived = bool(dist) and dist == derived
+        if dist_is_derived:
+            dist = None            # the registry URL itself: no override needed
+        dep = purllib.to_dep(purl, dist, use_qualifier=use_sbom_urls)
         url = dep[3]
+        hashes = []                # a download_url won: no digest describes it
         if dist and url == dist:
             hashes = dist_hashes
-        elif dep[0] in _ARCHIVE_HASHED and url and not _overridden(purl, url):
-            hashes = _hashes(c.get("hashes"))
-        else:
-            hashes = []
+        elif url and url == derived:
+            if dist_is_derived:
+                hashes += dist_hashes
+            if dep[0] in _ARCHIVE_HASHED:
+                hashes += _hashes(c.get("hashes"))
         rows.append((purl, dep, hashes))
     return rows
-
-
-def _overridden(purl, url):
-    """True when url came from a download_url qualifier, not a derivation."""
-    return purllib.parse(purl)[4].get("download_url") == url
 
 
 def load(path):
@@ -165,18 +171,25 @@ def main(argv=None):
     os.makedirs(out, exist_ok=True)
     os.makedirs(args.cache, exist_ok=True)
 
-    # one fetch per dest; the first row's digests win (a mismatch is reported)
+    # one fetch per dest; it must satisfy the digests of EVERY row naming that
+    # dest, so two rows disagreeing about one archive fail it rather than
+    # letting the first row's word stand for both
     uniq, existed = {}, set()
     for _purl, dep, hashes in rows:
-        if dep and dep[4] and dep[4] not in uniq:
-            uniq[dep[4]] = (dep, hashes)
+        if not (dep and dep[4]):
+            continue
+        if dep[4] not in uniq:
+            uniq[dep[4]] = (dep, [])
             if deplib.safe_dest(dep[4]) and os.path.isdir(os.path.join(out, dep[4])):
                 existed.add(dep[4])
+        merged = uniq[dep[4]][1]
+        merged.extend(h for h in hashes if h not in merged)
     log(f"{len(rows)} component(s) with a purl -> {len(uniq)} archive(s) to fetch")
 
     status = {}
     with cf.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as ex:
-        futs = [ex.submit(fetchlib.acquire, dep, out, args.cache, hashes)
+        futs = [ex.submit(fetchlib.acquire, dep, out, args.cache, hashes,
+                          key_by_url=True)
                 for dep, hashes in uniq.values()]
         for n, fut in enumerate(cf.as_completed(futs), 1):
             dest, st, url = fut.result()
@@ -203,8 +216,8 @@ def main(argv=None):
                     url = url or dep[3]
                 if dest in existed and st.startswith("ok"):
                     ver = "existing"
-                elif st.startswith("ok") and uniq.get(dest, (None, []))[1]:
-                    ver = "yes"
+                elif st.startswith("ok") and hashes:
+                    ver = "yes"            # this row's own digests were checked
                 else:
                     ver = "no-hash" if st.startswith("ok") else "-"
                 line = (purl, eco, name, version or "-", dest or "-")

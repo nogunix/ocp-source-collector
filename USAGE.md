@@ -179,10 +179,13 @@ syft registry.example/app:1.0 -o cyclonedx-json > app.cdx.json
 ```
 
 - Supported PURL types: `golang`, `cargo`, `npm`, `pypi`, `github`. Other types
-  are fetched only when the SBOM names an archive URL for them; otherwise
-  `REPORT.tsv` lists them as `unsupported`.
+  are fetched only when the SBOM names an https archive URL for them; otherwise
+  `REPORT.tsv` lists them as `unsupported`. Go's `stdlib` and a binary's own
+  `(devel)` main module are also `unsupported`, because they are not on the
+  module proxy.
 - `--type golang,npm` limits the types, and `--ignore-sbom-urls` derives every URL
-  from the PURL instead of trusting URLs written in the SBOM.
+  from the PURL instead of trusting URLs written in the SBOM (both
+  `distribution` references and `download_url` qualifiers).
 - The `verified` column is `yes` when a digest from the SBOM matched before the
   archive was unpacked. A mismatching archive is never unpacked.
 - Exit status: 0 when every fetchable package landed, 1 when any fetch failed,
