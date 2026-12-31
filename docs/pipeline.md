@@ -14,6 +14,7 @@ Script structure and execution steps for each phase. For artifact contents see [
 | `manifest.sh`             | Phase A: Generate MANIFEST.json (with SHA256, sizes) |
 | `package.sh`              | Phase A: Output `.sqfs.xz` via mksquashfs (`--stage-only` for `package-minor.sh`) |
 | `package-minor.sh`        | Phase A: Merge per-patch caskets into one per-minor casket (pooled `git/` + `deps/`, one `by-ocp/<patch>/` view per patch; fuse-overlayfs, no root) |
+| `casket-fetch-zstreams.sh`| Phase A: Weekly discover/fetch/manifest of every z-stream newer than the live casket, no packaging; the next `casket-build.sh --phase a` absorbs them (#46, [operations](operations.md#weekly-phase-a-z-stream-fetch-casket-fetch-zstreams-46)) |
 | `phase-a-rpm-package.sh`  | A-rpm: Consolidate `phase-a-rpm/srpms/` + `phase-a-rpm/rpmdb/` into a single `.sqfs.xz` |
 | `phase-b-discover.sh`     | Phase B: Extract FBC `/configs` from redhat-operator-index + generate operators.tsv/bundles.tsv |
 | `phase-b-fetch-bundles.sh`| Phase B: Pull each operator's default-channel head bundle, extract manifests/metadata, generate containers.tsv (retains rows even without `containerImage` annotation — prerequisite for csv_repo rescue) |
@@ -70,6 +71,15 @@ existing per-minor casket if given. Layout and merge rules are in `scripts/lib-m
 # a new z-stream on top of the live per-minor casket
 ./scripts/package.sh -v 4.20.50 --stage-only
 ./scripts/package-minor.sh -m 4.20 --base /srv/sources-ocp4.20 --add 4.20.50=ocp4.20.50/50-out/stage
+# several z-streams at once (what casket-build.sh does with every patch between
+# the live casket and the newest one): one mksquashfs for all of them. Each
+# needs its stage first -- the weekly casket-fetch-zstreams.sh stops at
+# 40-manifest/ and creates no 50-out/stage.
+./scripts/package.sh -v 4.20.47 --stage-only
+./scripts/package.sh -v 4.20.48 --stage-only
+./scripts/package.sh -v 4.20.51 --stage-only
+./scripts/package-minor.sh -m 4.20 --base /srv/sources-ocp4.20 \
+    --add 4.20.47=ocp4.20.47/50-out/stage --add 4.20.48=ocp4.20.48/50-out/stage --add 4.20.51=ocp4.20.51/50-out/stage
 ```
 
 The pool is a fuse-overlayfs view over the inputs, so the old archive is never extracted

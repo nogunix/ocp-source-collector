@@ -183,19 +183,39 @@ build_a() {
             add)  merge_args+=(--add "$x=$y"); log "phase a: absorbing live per-patch casket $x ($y)" ;;
         esac
     done <<<"$inputs"
-    run "$SCRIPT_DIR/discover.sh"  -v "$patch" -a "$ARCH"
-    run "$SCRIPT_DIR/fetch-git.sh" -v "$patch" --jobs "$JOBS"
-    run "$SCRIPT_DIR/manifest.sh"  -v "$patch"
-    run "$SCRIPT_DIR/package.sh"   -v "$patch" --stage-only
+    # Every z-stream between the newest live patch and the one being built
+    # goes into this one package-minor run (#46), so mksquashfs still runs
+    # once per minor per build. Most were already collected by the weekly
+    # casket-fetch-zstreams.sh; the channel is read here too, so one the
+    # weekly run missed is fetched now instead of being skipped for good once
+    # the fingerprint moves past it. discover / fetch / manifest are
+    # idempotent (minutes on a collected patch) and retry any tarball the
+    # weekly run failed to fetch. An unreadable graph stops the build: the
+    # gap could not be seen, and building would close it over.
+    local p newest_live channel="" pending=() stages=()
+    newest_live="$(minor_live_newest "$UNIT" "$live")"
+    if [[ -n "$newest_live" ]]; then
+        channel="$(fetch_patches "$UNIT")" \
+            || die "could not list $UNIT patches from the update graph; refusing to build -- the z-streams between live $newest_live and $patch would be skipped for good"
+    fi
+    mapfile -t pending < <(minor_absorb_patches "$UNIT" "$newest_live" "$patch" "$channel")
+    (( ${#pending[@]} )) && log "phase a: absorbing ${#pending[@]} intermediate z-stream(s): ${pending[*]}"
+    for p in "${pending[@]}" "$patch"; do
+        run "$SCRIPT_DIR/discover.sh"  -v "$p" -a "$ARCH"
+        run "$SCRIPT_DIR/fetch-git.sh" -v "$p" --jobs "$JOBS"
+        run "$SCRIPT_DIR/manifest.sh"  -v "$p"
+        run "$SCRIPT_DIR/package.sh"   -v "$p" --stage-only
+        merge_args+=(--add "$p=$(version_dir "$p")/50-out/stage")
+        stages+=("$(version_dir "$p")/50-out")
+    done
     run "$SCRIPT_DIR/package-minor.sh" -m "$UNIT" "${merge_args[@]}" \
-        --add "$patch=$(version_dir "$patch")/50-out/stage" \
         -o "$OUT_DIR" --artifact-out "$ARTIFACT_FILE"
     (( APPLY )) || return 0
     # The fingerprint stays the newest patch, so casket-check.sh compares the
     # minor's casket against the channel exactly as before.
     register "$patch" "$(artifact_path_from "$ARTIFACT_FILE" \
         "$OUT_DIR/casket-$(date -u +%Y%m%d)-ocp${UNIT}.$(casket_ext)")" "$mount_path"
-    reclaim "$(version_dir "$patch")/50-out"
+    reclaim "${stages[@]}"
 }
 
 build_b() {

@@ -1,0 +1,19 @@
+# Weekly Phase A z-stream fetch (#46). Unlike casket-auto-update.timer this
+# really is weekly: fetching is minutes per minor, and the point is to catch
+# every z-stream, which ship about weekly. Packaging still happens only in the
+# 3-weekly casket-auto-update run, which absorbs what this collected.
+#
+# Thursday 06:00: well clear of the Friday 23:30 build. In a build week the
+# b-operand run can still hold state/auto-update.lock into the middle of the
+# next week; then this run logs "skipping" and exits 0, and the next week's
+# run fetches everything newer than live, so nothing is lost.
+[Unit]
+Description=casket-ocp weekly Phase A z-stream fetch (no packaging)
+
+[Timer]
+OnCalendar=Thu *-*-* 06:00:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

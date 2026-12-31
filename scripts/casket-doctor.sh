@@ -39,17 +39,41 @@ leftover_stages() {
 }
 
 # leftover_phase_a_workdirs <work> <registry-json> -> ocp<VER>/ dirs whose
-# patch is the fingerprint of a staged or live phase-a entry, i.e. whose
-# casket already exists, so the whole work dir is disposable.
+# patch is already in a casket, so the whole work dir is disposable:
+#   - at or below the newest patch of a LIVE phase-a entry of the same minor.
+#     "At or below", not "equal": a per-minor casket's fingerprint is only its
+#     newest patch, and the intermediate z-streams it absorbed (#46) are never
+#     one; everything between live baselines went into the live casket.
+#   - exactly the fingerprint of a STAGED entry. Not the patches below it: a
+#     staged build may still be retired instead of swapped, and then the next
+#     build needs those collected patches again.
+# Patches newer than that are the weekly fetch's pending work
+# (casket-fetch-zstreams.sh), never flagged.
 leftover_phase_a_workdirs() {
-    local w="$1" json="$2" d ver
+    local w="$1" json="$2" d ver minor newest
     [[ -n "$json" ]] || return 0
+    declare -A top=()
+    while IFS=$'\t' read -r minor newest; do
+        [[ -n "$minor" ]] && top[$minor]="$newest"
+    done < <(jq -r '
+        [.[] | select(.status == "live") | .fingerprint // empty
+             | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))]
+        | group_by(split(".")[0:2] | join("."))
+        | .[] | max_by(split(".") | map(tonumber))
+        | "\(split(".")[0:2] | join("."))\t\(.)"' <<<"$json" 2>/dev/null)
     for d in "$w"/ocp[0-9]*/; do
         [[ -d "$d" ]] || continue
         d="${d%/}"; ver="${d##*/ocp}"
-        jq -e --arg v "$ver" \
-            'any(.[]; .fingerprint == $v and (.status == "live" or .status == "staged"))' \
-            <<<"$json" >/dev/null 2>&1 && printf '%s\n' "$d"
+        [[ "$ver" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || continue
+        if jq -e --arg v "$ver" 'any(.[]; .fingerprint == $v and .status == "staged")' \
+                <<<"$json" >/dev/null 2>&1; then
+            printf '%s\n' "$d"; continue
+        fi
+        newest="${top[${ver%.*}]:-}"
+        [[ -n "$newest" ]] || continue
+        # ver <= newest, numerically
+        [[ "$(printf '%s\n%s\n' "$ver" "$newest" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" == "$newest" ]] \
+            && printf '%s\n' "$d"
     done
 }
 

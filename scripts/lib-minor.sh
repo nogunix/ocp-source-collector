@@ -168,3 +168,78 @@ minor_build_inputs() {
     done
     return 0
 }
+
+# minor_ver_gt <a> <b> -- X.Y.Z patch <a> is newer than <b> (numeric compare,
+# so 4.20.10 > 4.20.9). An empty <b> is older than anything.
+minor_ver_gt() {
+    local a="$1" b="$2" i
+    [[ -n "$b" ]] || return 0
+    local -a x y
+    IFS=. read -ra x <<<"$a"
+    IFS=. read -ra y <<<"$b"
+    for i in 0 1 2; do
+        (( 10#${x[i]:-0} > 10#${y[i]:-0} )) && return 0
+        (( 10#${x[i]:-0} < 10#${y[i]:-0} )) && return 1
+    done
+    return 1
+}
+
+# minor_live_newest <minor> <live_entries_json> -- the newest <minor>.z patch
+# the unit's LIVE registry entries carry, or nothing when none is live. A
+# per-minor casket's fingerprint is its newest patch (casket-build.sh
+# registers it so), a legacy per-patch casket's is its own patch, so the max
+# over the fingerprints is the newest patch anything live already holds.
+minor_live_newest() {
+    local minor="$1" live="$2" fp newest=""
+    while IFS= read -r fp; do
+        minor_patch_ok "$minor" "$fp" || continue
+        minor_ver_gt "$fp" "$newest" && newest="$fp"
+    done < <(jq -r '.[] | .fingerprint // empty' <<<"$live")
+    [[ -n "$newest" ]] && printf '%s\n' "$newest"
+    return 0
+}
+
+# minor_pending_patches <minor> <after> <before> -- the <minor>.z patches the
+# weekly z-stream fetch (casket-fetch-zstreams.sh, #46) has already collected
+# under $CASKET_WORK -- ocp<patch>/40-manifest/MANIFEST.json exists -- and
+# that sit strictly between <after> (the newest live patch) and <before> (the
+# patch being built), oldest first. An empty <after> yields nothing: with no
+# live casket there is no baseline, and the fetch job skips such minors too.
+# Patches at or below <after> are never listed, so an ocp<patch>/ left over
+# from a retired per-patch build is not resurrected into the casket.
+minor_pending_patches() {
+    local minor="$1" after="$2" before="$3" m p
+    [[ -n "$after" ]] || return 0
+    for m in "$CASKET_WORK"/ocp"$minor".*/40-manifest/MANIFEST.json; do
+        [[ -s "$m" ]] || continue
+        p="${m%/40-manifest/MANIFEST.json}"; p="${p##*/ocp}"
+        minor_patch_ok "$minor" "$p" || continue
+        minor_ver_gt "$p" "$after" || continue
+        minor_ver_gt "$before" "$p" || continue
+        printf '%s\n' "$p"
+    done | sort -t. -k1,1n -k2,2n -k3,3n
+}
+
+# minor_absorb_patches <minor> <after> <before> <channel_patches> -- every
+# <minor>.z patch a phase-a build must package besides <before> (the patch it
+# builds): the union of the channel's patches (<channel_patches>, one per
+# line, from fetch_patches) and the ones already collected under $CASKET_WORK
+# (minor_pending_patches), strictly between <after> (the newest live patch)
+# and <before>, oldest first, each once. The channel half is what keeps a
+# patch the weekly fetch missed (failed, or published after its last run)
+# from being skipped for good once the fingerprint moves past it; the
+# collected half keeps a patch that was pulled from the graph after it was
+# fetched. An empty <after> yields nothing (no baseline, see above).
+minor_absorb_patches() {
+    local minor="$1" after="$2" before="$3" channel="$4" p
+    [[ -n "$after" ]] || return 0
+    {
+        while IFS= read -r p; do
+            minor_patch_ok "$minor" "$p" || continue
+            minor_ver_gt "$p" "$after" || continue
+            minor_ver_gt "$before" "$p" || continue
+            printf '%s\n' "$p"
+        done <<<"$channel"
+        minor_pending_patches "$minor" "$after" "$before"
+    } | sort -u -t. -k1,1n -k2,2n -k3,3n
+}
