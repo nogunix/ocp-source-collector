@@ -29,7 +29,8 @@ import deplib
 ECO = {"golang": "go", "cargo": "crates", "npm": "npm", "pypi": "pypi",
        "github": "github"}
 
-# What fetchlib.extract() unpacks; a .whl or .jar URL is not used verbatim.
+# What fetchlib.extract() unpacks; a .jar URL is not used verbatim, and a .whl
+# URL is not either: the PyPI API lookup prefers the sdist over any wheel.
 _ARCHIVE_EXT = (".zip", ".tar.gz", ".tgz", ".crate", ".tar.bz2", ".tar.xz",
                 ".tar")
 

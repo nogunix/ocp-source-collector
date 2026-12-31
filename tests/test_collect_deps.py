@@ -420,12 +420,14 @@ class TestAcquire:
         cache = tmp_path / "cache"
         cache.mkdir()
 
-        tarball = _make_tar_gz(tmp_path, [
-            ("pkg-1.0/__init__.py", ""),
-        ], name="whl.tar.gz")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("pkg/__init__.py", "x = 1")
+            z.writestr("pkg-1.0.dist-info/METADATA", "Name: pkg")
+        tarball = buf.getvalue()        # the wheel bytes, served for the .whl URL
         api_json = json.dumps({"urls": [
             {"packagetype": "bdist_wheel", "filename": "pkg-1.0-py3-none-any.whl",
-             "url": "https://files.pythonhosted.org/pkg-1.0.tar.gz"},
+             "url": "https://files.pythonhosted.org/p/pkg-1.0-py3-none-any.whl"},
         ]}).encode()
 
         call_count = [0]
@@ -444,6 +446,10 @@ class TestAcquire:
         dep = ("pypi", "pkg", "1.0", "pypi-api", "pypi/pkg-1.0", "1")
         dest, st, url = cd.acquire(dep, str(store), str(cache))
         assert st == "ok-wheel"
+        assert url.endswith("-none-any.whl")
+        # no wrapper dir in a wheel: strip="1" must not cut pkg/ off
+        assert (store / "pypi" / "pkg-1.0" / "pkg" / "__init__.py").read_text() == "x = 1"
+        assert (store / "pypi" / "pkg-1.0" / "pkg-1.0.dist-info" / "METADATA").exists()
 
     @patch("urllib.request.urlopen")
     def test_fetch_failure(self, mock_urlopen, tmp_path):
@@ -487,6 +493,18 @@ class TestExtractEdgeCases:
         dest = tmp_path / "out"
         cd.extract(blob, str(dest), "0", "http://x/a.tar.gz")
         assert (dest / "a" / "b" / "c.txt").read_text() == "hello"
+
+    @pytest.mark.parametrize("strip", ["1", "auto"])
+    def test_wheel_is_an_unstripped_zip(self, tmp_path, strip):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("pkg/__init__.py", "x = 1")
+            z.writestr("pkg-1.0.dist-info/METADATA", "m")
+        dest = tmp_path / "out"
+        cd.extract(buf.getvalue(), str(dest), strip,
+                   "https://files.pythonhosted.org/p/pkg-1.0-py3-none-any.whl?x=1")
+        assert (dest / "pkg" / "__init__.py").read_text() == "x = 1"
+        assert (dest / "pkg-1.0.dist-info" / "METADATA").exists()
 
 
 # -------------------------------------------------- main extra paths

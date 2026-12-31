@@ -67,13 +67,17 @@ def extract(blob, dest, strip, url):
     strip="auto": drop a leading directory only when EVERY member sits under
     the same one, and pick zip vs tar by content, not by URL. For archives
     whose shape nobody vouches for (a URL taken from an SBOM).
+    A .whl is a zip with no wrapper directory (pkg/ and pkg-1.0.dist-info/
+    sit at the root), so it is unpacked as-is whatever strip says.
     """
     tmp = dest + ".tmp"
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp, exist_ok=True)
     try:
         path = urllib.parse.urlsplit(url).path      # ignore ?query / #frag
-        if strip == "auto":
+        if path.endswith(".whl"):
+            strip, is_zip = "0", True
+        elif strip == "auto":
             is_zip = zipfile.is_zipfile(io.BytesIO(blob))
         else:
             is_zip = path.endswith(".zip") or strip == "go"

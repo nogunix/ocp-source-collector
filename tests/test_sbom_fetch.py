@@ -146,7 +146,7 @@ class TestToDep:
         assert dep[3] == "https://x.test/foo-1.0.tar.gz"
 
     def test_wheel_url_not_used(self):
-        # extract() cannot unpack a .whl as a tarball: fall back to the sdist lookup
+        # a wheel URL from the SBOM loses to the PyPI API lookup, which prefers the sdist
         dep = purllib.to_dep("pkg:pypi/foo@1.0", "https://files.test/foo-1.0-py3-none-any.whl")
         assert dep[3] == "pypi-api"
 
