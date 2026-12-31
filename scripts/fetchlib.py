@@ -1,11 +1,13 @@
-"""Download + unpack one dependency archive, split out of collect-deps.py.
+"""Download + unpack one dependency archive (collect-deps.py, sbom-fetch.py).
 
 Input is a deplib Dep tuple (ecosystem, name, version, url, dest, strip),
-whatever produced it. Nothing here knows about the casket layout: acquire() extracts into <store>/<dest> and caches the raw
-download in <cache>/.
+from a lockfile (collect-deps) or an SBOM component's PURL (sbom-fetch via
+purllib). Nothing here knows about the casket layout: acquire() extracts into
+<store>/<dest> and caches the raw download in <cache>/.
 
 Stdlib only, so the module can be lifted out of this repo as-is.
 """
+import hashlib
 import io
 import json
 import os
@@ -98,7 +100,8 @@ def extract(blob, dest, strip, url):
                         continue
                     parts = m.name.split("/")
                     rel = "/".join(parts[1:]) if strip == "1" else m.name
-                    if not rel or ".." in parts:
+                    # an absolute member name would make join() discard tmp
+                    if not rel or rel.startswith("/") or ".." in parts:
                         continue
                     out = os.path.join(tmp, rel)
                     if m.isdir():
@@ -117,8 +120,26 @@ def extract(blob, dest, strip, url):
         raise
 
 
-def acquire(dep, store, cache):
-    """Download (cached) + extract one dep into the shared store."""
+class HashMismatch(Exception):
+    """The downloaded archive does not match the digest the caller expected."""
+
+
+def check_hashes(blob, hashes):
+    """Raise HashMismatch unless blob matches every (hashlib-name, hex) pair."""
+    for alg, want in hashes or ():
+        got = hashlib.new(alg, blob).hexdigest()
+        if got != want.lower():
+            raise HashMismatch(f"{alg} {got} != {want}")
+
+
+def acquire(dep, store, cache, hashes=None):
+    """Download (cached) + extract one dep into the shared store.
+
+    hashes: optional [(hashlib name, hex digest)] the archive must match. A
+    cached blob that fails is dropped and fetched again once; a fresh download
+    that fails is never cached or extracted (status failed:HashMismatch). An
+    already-extracted <store>/<dest> is trusted as-is -- it is not re-hashed.
+    """
     eco, name, version, url, dest, strip = dep
     # Both checks run before dest touches the filesystem: join(store, "") is the
     # store itself, which isdir() calls "ok" and main() would then hardlink
@@ -140,10 +161,18 @@ def acquire(dep, store, cache):
         # safe_dest() above makes this one plain filename inside the cache
         cache_key = dest.replace("/", "_") + (".zip" if strip == "go" else ".tar.gz")
         cpath = os.path.join(cache, cache_key)
+        blob = None
         if os.path.exists(cpath):
-            blob = open(cpath, "rb").read()
-        else:
+            with open(cpath, "rb") as f:
+                blob = f.read()
+            try:
+                check_hashes(blob, hashes)
+            except HashMismatch:
+                os.remove(cpath)        # stale or tampered: refetch below
+                blob = None
+        if blob is None:
             blob = fetch(url)
+            check_hashes(blob, hashes)
             tmp = f"{cpath}.{os.getpid()}.tmp"
             with open(tmp, "wb") as f:
                 f.write(blob)

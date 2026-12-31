@@ -165,6 +165,29 @@ jq '.git[] | select(.operator=="openshift-gitops-operator")' \
    /srv/sources-ocp4.20-operators/meta/MANIFEST.json
 ```
 
+### Fetch sources for any CycloneDX SBOM
+
+`scripts/sbom-fetch.py` downloads the source archive of every package an SBOM
+lists, using the same fetch code as the casket dependency collector. Input is
+any CycloneDX JSON with PURLs (syft, hermeto, trivy, or a casket's own
+`meta/sbom.cdx.json`); it needs nothing else from this repo.
+
+```bash
+syft registry.example/app:1.0 -o cyclonedx-json > app.cdx.json
+./scripts/sbom-fetch.py app.cdx.json -o ./app-src --jobs 8
+# -> app-src/{go,crates,npm,pypi,github}/... + app-src/REPORT.tsv
+```
+
+- Supported PURL types: `golang`, `cargo`, `npm`, `pypi`, `github`. Other types
+  are fetched only when the SBOM names an archive URL for them; otherwise
+  `REPORT.tsv` lists them as `unsupported`.
+- `--type golang,npm` limits the types, and `--ignore-sbom-urls` derives every URL
+  from the PURL instead of trusting URLs written in the SBOM.
+- The `verified` column is `yes` when a digest from the SBOM matched before the
+  archive was unpacked. A mismatching archive is never unpacked.
+- Exit status: 0 when every fetchable package landed, 1 when any fetch failed,
+  2 when the input is not CycloneDX JSON.
+
 ---
 
 ## Limitations and notes
