@@ -10,11 +10,17 @@ Network-free: a fake /srv under tmp_path.
 Run: pytest tests/test_mcp_per_minor.py
 """
 import os
+import shutil
 
 import pytest
 
 import backends as be
 import insight
+
+# mcp shells out to ripgrep; CI installs it, a bare local run may not have it
+needs_rg = pytest.mark.skipif(shutil.which("rg") is None,
+                              reason="ripgrep not installed")
+
 
 REPO = "https://github.com/etcd-io/etcd"
 OLD, NEW = "a" * 40, "b" * 40
@@ -264,6 +270,7 @@ def test_release_diff_between_two_views(srv):
     assert (r["changed"][0]["from_commit"], r["changed"][0]["to_commit"]) == (OLD, NEW)
 
 
+@needs_rg
 def test_source_for_image_names_the_patch(srv):
     r = insight.source_for_image("etcd", version="4.20.46")
     assert r["count"] == 1

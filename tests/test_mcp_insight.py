@@ -3,12 +3,18 @@
 check_patch_shipped). A fake /srv with every casket layout is built in
 tmp_path; no mount, network or GitHub needed (ripgrep is, as in CI)."""
 import os
+import shutil
 import subprocess
 
 import pytest
 
 import backends as be
 import insight as ins
+
+# mcp shells out to ripgrep; CI installs it, a bare local run may not have it
+needs_rg = pytest.mark.skipif(shutil.which("rg") is None,
+                              reason="ripgrep not installed")
+
 
 D_A = "sha256:" + "a" * 64          # payload image, 4.20.28 and 4.20.35
 D_B = "sha256:" + "b" * 64          # operator image
@@ -238,6 +244,7 @@ def test_version_key_and_constraints():
 
 
 # ------------------------------------------------------- source_for_image
+@needs_rg
 def test_image_digest_phase_a_with_rpms(srv):
     r = ins.source_for_image(D_A)
     assert r["digest"] == D_A and r["count"] == 2
@@ -250,11 +257,13 @@ def test_image_digest_phase_a_with_rpms(srv):
     assert r["rpms"]["srpm_nevrs"] == ["acl-2.3.1-4.el9", "bash-5.1-1.el9"]
 
 
+@needs_rg
 def test_image_bare_hex_and_version_filter(srv):
     r = ins.source_for_image("a" * 64, "4.20.35")
     assert [m["version"] for m in r["matches"]] == ["4.20.35"]
 
 
+@needs_rg
 def test_image_phase_b_tag_standin_and_bundle(srv):
     r = ins.source_for_image(f"registry.redhat.io/x/op-a@{D_B}")
     m = r["matches"][0]
@@ -267,6 +276,7 @@ def test_image_phase_b_tag_standin_and_bundle(srv):
     assert r["rpms"]["same_repository_inventoried"] == [{"digest": D_OLD, "srpm_count": 2}]
 
 
+@needs_rg
 def test_image_layered_non_github_and_no_rpms(srv):
     r = ins.source_for_image(D_CNV)
     m = r["matches"][0]
@@ -275,6 +285,7 @@ def test_image_layered_non_github_and_no_rpms(srv):
     assert r["rpms"]["match"] == "none"
 
 
+@needs_rg
 def test_image_without_source_and_repo_query(srv):
     r = ins.source_for_image("registry.redhat.io/x/nosrc:v1")
     assert r["digest"] is None and "rpms" not in r
@@ -285,6 +296,7 @@ def test_image_without_source_and_repo_query(srv):
     assert len({(m["version"], m["component"]) for m in r2["matches"]}) == r2["count"]
 
 
+@needs_rg
 def test_image_phase_a_commit_without_index_row(srv):
     # cli has a commit but no INDEX tree
     r = ins.source_for_image(f"quay.io/ocp-art@sha256:{'f' * 64}")
@@ -293,18 +305,21 @@ def test_image_phase_a_commit_without_index_row(srv):
     assert m["github"]["sha"] == "3" * 40
 
 
+@needs_rg
 def test_image_unknown_and_empty(srv):
     assert ins.source_for_image("sha256:" + "0" * 64)["count"] == 0
     assert "note" in ins.source_for_image("sha256:" + "0" * 64)
     assert "error" in ins.source_for_image("  ")
 
 
+@needs_rg
 def test_image_row_filtered_when_digest_only_in_other_column(srv):
     # the digest appears only as images.tsv col 3 of a row whose image differs
     tsv(srv / "sources-ocp4.20.28/meta/images.tsv", [("x", "quay.io/other@sha256:" + "1" * 64, D_BUNDLE)])
     assert all(m["mount"] != "sources-ocp4.20.28" for m in ins.source_for_image(D_BUNDLE)["matches"])
 
 
+@needs_rg
 def test_image_git_tsv_missing_falls_back_to_index(srv):
     os.remove(srv / "sources-ocp4.20-operators/meta/git.tsv")
     m = ins.source_for_image(D_B)["matches"][0]
@@ -316,6 +331,7 @@ def test_image_git_tsv_missing_falls_back_to_index(srv):
 
 
 # -------------------------------------------------- find_dependency_users
+@needs_rg
 def test_dependency_users(srv):
     r = ins.find_dependency_users("golang.org/x/net", "<0.33.0", "4.20", ecosystem="go")
     assert r["count"] == 6            # 3 go rows x 2 patches; crates row filtered
@@ -329,6 +345,7 @@ def test_dependency_users(srv):
     assert r["components_per_release"] == {"a 4.20.28": 1, "a 4.20.35": 1}
 
 
+@needs_rg
 def test_dependency_users_vendored_row(srv):
     r = ins.find_dependency_users("github.com/vend/mod", version="4.20")
     assert r["count"] == 2
@@ -340,6 +357,7 @@ def test_dependency_users_vendored_row(srv):
     assert c["selected"] is None and c["dep_source"].endswith("/vendor/vendcrate-0.3.0")
 
 
+@needs_rg
 def test_dependency_users_selected_only_and_limits(srv):
     r = ins.find_dependency_users("golang.org/x/net", selected_only=True, max_results=1)
     assert {h["dep_version"] for h in r["hits"]} <= {"v0.30.0", "v0.10.0", "1.0.0"}
@@ -384,7 +402,6 @@ def test_release_diff_rpms_and_missing(srv):
 
 
 def test_release_diff_without_srpm_mount(srv):
-    import shutil
     shutil.rmtree(srv / "sources-ocp-srpms")
     assert ins.release_diff("4.20.28", "4.20.35")["rpms"]["a_rpm_versions"] == []
 
@@ -450,7 +467,6 @@ def test_release_diff_rpms_el10(srv):
 
 
 def test_rpm_source_without_srpm_mount(srv):
-    import shutil
     shutil.rmtree(srv / "sources-ocp-srpms")
     assert ins.rpm_source("kernel", "4.20")["mounted"] == []
 
@@ -531,6 +547,7 @@ def test_version_scoping(srv):
     assert names("4.18") == []
 
 
+@needs_rg
 def test_image_duplicate_rows_and_foreign_inventory_repo(srv):
     c = srv / "sources-ocp4.20-operators/meta/containers.tsv"
     c.write_text(c.read_text() + f"op-a\top-a.v1\tregistry.redhat.io/x/op-a@{D_B}\t1.0\n")
@@ -541,6 +558,7 @@ def test_image_duplicate_rows_and_foreign_inventory_repo(srv):
     assert r["rpms"]["same_repository_inventoried"] == [{"digest": D_OLD, "srpm_count": 2}]
 
 
+@needs_rg
 def test_dependency_versions_are_capped_to_the_newest(srv, monkeypatch):
     """x/net shows 41 versions in one minor; only the newest _MAX_VERSIONS are listed."""
     monkeypatch.setattr(ins, "_MAX_VERSIONS", 2)
@@ -554,6 +572,7 @@ def test_dependency_versions_are_capped_to_the_newest(srv, monkeypatch):
     assert capped_count == ok["count"]       # hits are not affected by the cap
 
 
+@needs_rg
 def test_dependency_constraint_excludes(srv):
     r = ins.find_dependency_users("golang.org/x/net", ">=0.25", "4.20.28", ecosystem="go")
     assert r["versions_found"] == {"v0.30.0": 1}
