@@ -591,3 +591,21 @@ class TestStaleEdgeCases:
         assert be._is_stale(gone, 1, "x", {}, None) is False
         assert be._is_stale(gone, 1, "x", {}, str(tmp_path / "no-such-project")) is False
         assert be._is_stale(gone, 1, "x", {}, os.path.join(be.OPENGROK_SRC, "ocp-4.20")) is True
+
+    @patch("urllib.request.urlopen")
+    def test_version_read_once_per_project(self, mock_urlopen, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, ["x"])
+        (tree / "other.go").write_text("x\n")
+        mock_urlopen.return_value = _og_body({
+            "/ocp-4.20/etcd/server.go": [{"lineNumber": 1, "line": "x"}],
+            "/ocp-4.20/etcd/other.go": [{"lineNumber": 1, "line": "x"}],
+        })
+        rs = be.opengrok_search("full", "x")["results"]
+        assert [r["version"] for r in rs] == ["4.20.47", "4.20.47"]
+        # the second file of the project is served from the per-call cache
+        assert be._project_version("ocp-4.20", {"ocp-4.20": "cached"}) == "cached"
+
+    def test_dangling_symlink_in_casket_is_stale(self, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, ["x"])
+        os.symlink(tree / "missing.go", tree / "link.go")
+        assert be._is_stale(str(tree / "link.go"), 1, "x", {}) is True
