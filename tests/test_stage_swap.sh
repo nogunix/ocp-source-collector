@@ -228,6 +228,19 @@ sleep 1; run_stage
 check "per-minor: keep-patches 0 stages every view" \
       '[ "$(readlink "$SRV/opengrok-src/ocp-4.21.1/etcd")" = "$M/git/etcd-111111111111" ]'
 
+echo "# stage-sources.sh: certified/community catalogs are not indexed (issue #53)"
+mkdir -p "$SRV/sources-ocp4.21-operators/git/op-aaaaaaa" \
+         "$SRV/sources-ocp4.21-certified-operators/git/cop-bbbbbbb" \
+         "$SRV/sources-ocp4.21-community-operators/git/mop-ccccccc"
+sleep 1; run_stage; rc=$?
+check "catalogs: run exits 0" '[ "$rc" -eq 0 ]'
+check "catalogs: redhat operators still staged" '[ -L "$SRV/opengrok-src/operators-4.21/op" ]'
+check "catalogs: no certified/community project" \
+      '[ ! -e "$SRV/opengrok-src/certified-4.21" ] && [ ! -e "$SRV/opengrok-src/community-4.21" ]'
+check "catalogs: not misfiled as operators-<minor>-<catalog>" \
+      '[ -z "$(find "$SRV/opengrok-src" -maxdepth 1 -name "operators-*-c*")" ]'
+check "catalogs: skip is logged" 'grep -q "sources-ocp4.21-certified-operators (skipped" "$T/stage.log"'
+
 if (( fail )); then
     printf '\n%d test(s) FAILED\n' "$fail"; exit 1
 fi

@@ -233,8 +233,7 @@ python3 scripts/registry.py add --phase b --unit 4.20 --fingerprint <live fp> \
 ./scripts/casket-swap.sh --phase b --unit 4.20 --plan-out /tmp/swap.json
 sudo ./scripts/casket-swap.sh --apply-plan /tmp/swap.json
 
-# 3. static-mounts.tsv caskets (certified / community catalogs): point the row
-#    at the new artifact, then reconcile
+# 3. static-mounts.tsv caskets: point the row at the new artifact, then reconcile
 sudo ./scripts/casket-mounts.sh --apply
 ```
 
@@ -250,7 +249,7 @@ Casket mounts are no longer written to fstab (removed after it grew to 50+ lines
 ```
 state/registry.json live entries     ← managed by check/build/swap
 config/static-mounts.tsv            ← caskets outside the registry (2 RHEL caskets,
-                                       certified/community catalogs, interim srpms)
+                                       interim srpms)
 ```
 
 `scripts/casket-mounts.sh` reconciles these against actual mounts, performing mount / swap / umount as needed (dry-run by default, `--apply` requires root). At boot, `systemd/casket-mounts.service` (installed and enabled under `/etc/systemd/system/`) runs `--apply` to rebuild all mounts.

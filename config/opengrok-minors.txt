@@ -1,7 +1,7 @@
-# OCP minors to index in OpenGrok (all phases: A, B, B-certified,
-# B-community, B-operand). Minors NOT listed here are still searchable
-# via ripgrep through casket-mcp -- only the OpenGrok symbol/xref index
-# is skipped. One minor per line.
+# OCP minors to index in OpenGrok (all phases: A, A-rpm, B, B-operand;
+# certified/community catalogs are not indexed, issue #53). Minors NOT
+# listed here are still searchable via ripgrep through casket-mcp -- only
+# the OpenGrok symbol/xref index is skipped. One minor per line.
 #
 # Keep this list short (3-4 recent minors) to control index size on the
 # SSD. The full minor set lives in config/minors.txt.

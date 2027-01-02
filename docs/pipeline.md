@@ -167,7 +167,9 @@ done
 
 Phase B operates per OCP **minor** (unlike Phase A's per-patch granularity; the catalog tag is `v<minor>`). Measured: ~90 minutes for 7 versions (v1 portion; 5-20 min per version, label lookup and FBC extraction are the bottleneck). `phase-b-resolve-v2.sh` takes 20-30 seconds per version, `phase-b-package.sh` takes 30 seconds to 1 minute per version.
 
-#### certified / community catalogs (added 2026-07-11)
+#### certified / community catalogs (added 2026-07-11, not served since 2027-01)
+
+> Not mounted or indexed since issue #53: they are third-party catalogs, rebuilt on demand, never registry-tracked, and already lagged a minor behind. The `CATALOG` switch below still works for a one-off build; mount the artifact by hand if you need to read one.
 
 The `CATALOG` environment variable switches the same 5 scripts to `certified-operator-index` / `community-operator-index` (default `redhat`):
 
@@ -182,7 +184,7 @@ CATALOG=certified ./scripts/phase-b-discover.sh -v 4.20   # pass CATALOG to subs
 
 #### Swapping to production mounts (when new operator caskets are rebuilt)
 
-Registry-tracked operator caskets swap like any other unit (`sudo ./scripts/casket-swap.sh --phase b --unit <minor> --apply`, see [operations.md](operations.md)). Certified/community caskets live in `config/static-mounts.tsv`: point the row at the new artifact and run `sudo ./scripts/casket-mounts.sh --apply`.
+Registry-tracked operator caskets swap like any other unit (`sudo ./scripts/casket-swap.sh --phase b --unit <minor> --apply`, see [operations.md](operations.md)). Certified/community caskets are no longer mounted (issue #53).
 
 ### B-operand per-product cache (`CASKET_OPERAND_CACHE`)
 
