@@ -92,8 +92,8 @@ mkdir -p "$SRV/opengrok-src/ocp-4.20.0/etcd"
 run_stage --dry-run; rc=$?
 check "dry-run exits 0" '[ "$rc" -eq 0 ]'
 check "dry-run leaves the old real dir untouched" '[ -d "$SRV/opengrok-src/ocp-4.20.0" ] && [ ! -L "$SRV/opengrok-src/ocp-4.20.0" ]'
-check "dry-run does not publish anything" '[ ! -e "$SRV/opengrok-src/ocp-4.20.2" ] && [ ! -e "$SRV/opengrok-src.gen" ]'
-check "dry-run reports the diff" 'grep -q -- "+ ocp-4.20.2" "$T/stage.log" && grep -q -- "- ocp-4.20.0" "$T/stage.log"'
+check "dry-run does not publish anything" '[ ! -e "$SRV/opengrok-src/ocp-4.20" ] && [ ! -e "$SRV/opengrok-src.gen" ]'
+check "dry-run reports the diff" 'grep -q -- "+ ocp-4.20$" "$T/stage.log" && grep -q -- "- ocp-4.20.0" "$T/stage.log"'
 check "dry-run reports orphans without deleting" \
       'grep -q "orphan projects: ocp-4.19.9" "$T/stage.log" && [ -d "$SRV/opengrok-data/index/ocp-4.19.9" ]'
 check "dry-run removes its temp build" '[ -z "$(find "$T" -maxdepth 1 -name "stage-sources-dryrun.*")" ]'
@@ -105,35 +105,39 @@ run_stage; rc=$?
 check "real run exits 0" '[ "$rc" -eq 0 ]'
 check "staging root is still a real directory" '[ -d "$SRV/opengrok-src" ] && [ ! -L "$SRV/opengrok-src" ]'
 check "project is a symlink into a generation" \
-      'case "$(readlink "$SRV/opengrok-src/ocp-4.20.2")" in "$SRV/opengrok-src.gen/"*) true;; *) false;; esac'
+      'case "$(readlink "$SRV/opengrok-src/ocp-4.20")" in "$SRV/opengrok-src.gen/"*) true;; *) false;; esac'
 check "component resolves through the generation to the casket" \
-      '[ "$(readlink "$SRV/opengrok-src/ocp-4.20.2/etcd")" = "$SRV/sources-ocp4.20.2/git/etcd-ba9876543210" ]'
+      '[ "$(readlink "$SRV/opengrok-src/ocp-4.20/etcd")" = "$SRV/sources-ocp4.20.2/git/etcd-ba9876543210" ]'
+check "newest patch is named after the minor, not the patch (#53)" '[ ! -e "$SRV/opengrok-src/ocp-4.20.2" ]'
+check "_version.txt records the patch" '[ "$(head -n1 "$SRV/opengrok-src/ocp-4.20/_version.txt")" = "4.20.2" ]'
 check "capped-out patch not published" '[ ! -e "$SRV/opengrok-src/ocp-4.20.1" ]'
 check "first-run migration moved the old real dir to legacy-*" \
       '[ ! -e "$SRV/opengrok-src/ocp-4.20.0" ] && ls -d "$SRV"/opengrok-src.gen/legacy-*/ocp-4.20.0 >/dev/null 2>&1'
 check "no .building-* left behind" '[ -z "$(find "$SRV/opengrok-src.gen" -maxdepth 1 -name ".building-*")" ]'
-gen1="$(readlink "$SRV/opengrok-src/ocp-4.20.2")"; gen1="${gen1%/*}"
+gen1="$(readlink "$SRV/opengrok-src/ocp-4.20")"; gen1="${gen1%/*}"
 
 # A new patch arrives; restage twice so the first generation ages out.
 mkdir -p "$SRV/sources-ocp4.20.3/git/etcd-cccccccccccc"
 sleep 1; run_stage
-gen2="$(readlink "$SRV/opengrok-src/ocp-4.20.3")"; gen2="${gen2%/*}"
-check "second run switches to a new generation" '[ -n "$gen2" ] && [ "$gen2" != "$gen1" ] && [ ! -e "$SRV/opengrok-src/ocp-4.20.2" ]'
+gen2="$(readlink "$SRV/opengrok-src/ocp-4.20")"; gen2="${gen2%/*}"
+check "second run switches to a new generation" '[ -n "$gen2" ] && [ "$gen2" != "$gen1" ]'
+check "a z-stream bump re-points the same project at the new patch" \
+      '[ "$(readlink "$SRV/opengrok-src/ocp-4.20/etcd")" = "$SRV/sources-ocp4.20.3/git/etcd-cccccccccccc" ] && [ ! -e "$SRV/opengrok-src/ocp-4.20.3" ]'
 check "previous generation kept (STAGE_KEEP_PREVIOUS=1)" '[ -d "$gen1" ]'
 sleep 1; run_stage
 check "generation two runs back is pruned" '[ ! -e "$gen1" ] && [ -d "$gen2" ]'
 
 # A run that died mid-build leaves only a .building-* dir: the published tree
 # never pointed at it, and the next run sweeps it.
-mkdir -p "$SRV/opengrok-src.gen/.building-crashed/ocp-4.20.3"
+mkdir -p "$SRV/opengrok-src.gen/.building-crashed/ocp-4.20"
 check "a crashed build is not visible in the published tree" \
-      'case "$(readlink "$SRV/opengrok-src/ocp-4.20.3")" in *.building-*) false;; *) true;; esac'
+      'case "$(readlink "$SRV/opengrok-src/ocp-4.20")" in *.building-*) false;; *) true;; esac'
 sleep 1; run_stage
 check "the next run removes the crashed build" '[ ! -e "$SRV/opengrok-src.gen/.building-crashed" ]'
 
 echo "# --prune-index bound to a plan manifest (#23)"
 D="$SRV/opengrok-data"
-mkdir -p "$D/xref/ocp-4.19.9" "$D/xref/ocp-4.20.3"   # 4.20.3 is staged: never an orphan
+mkdir -p "$D/xref/ocp-4.19.9" "$D/xref/ocp-4.20"   # ocp-4.20 is staged: never an orphan
 run_stage --prune-index; rc=$?
 check "bare --prune-index is refused (exit 2) and deletes nothing" \
       '[ "$rc" -eq 2 ] && [ -d "$D/index/ocp-4.19.9" ] && grep -q -- "--plan-out" "$T/stage.log"'
@@ -153,7 +157,7 @@ check "plan kind/version" '[ "$(jq -c "[.kind, .version]" "$PLAN")" = "[\"opengr
 check "plan lists exactly the orphan paths" \
       '[ "$(jq -c "[.orphans[] | [.project, .path]]" "$PLAN")" = "[[\"ocp-4.19.9\",\"$D/index/ocp-4.19.9\"],[\"ocp-4.19.9\",\"$D/xref/ocp-4.19.9\"]]" ]'
 check "plan pins the staged project set and data_dir" \
-      '[ "$(jq -c .staged_projects "$PLAN")" = "[\"ocp-4.20.3\"]" ] && [ "$(jq -r .data_dir "$PLAN")" = "$D" ]'
+      '[ "$(jq -c .staged_projects "$PLAN")" = "[\"ocp-4.20\"]" ] && [ "$(jq -r .data_dir "$PLAN")" = "$D" ]'
 want_id="$(jq -S -c "del(.created_at, .plan_id)" "$PLAN" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)"
 check "plan_id = sha256(body without created_at/plan_id)[:16]" '[ "$(jq -r .plan_id "$PLAN")" = "$want_id" ]'
 check "keys are sorted (jq -S)" '[ "$(jq -S . "$PLAN")" = "$(cat "$PLAN")" ]'
@@ -171,9 +175,16 @@ run_stage --apply-plan "$PLAN"; rc=$?
 check "changed orphan set -> stale plan refused, nothing deleted" \
       '[ "$rc" -ne 0 ] && grep -q "stale plan" "$T/stage.log" && [ -d "$D/index/ocp-4.19.9" ] && [ -d "$D/index/ocp-4.18.1" ]'
 rmdir "$D/index/ocp-4.18.1"
-mkdir -p "$SRV/sources-ocp4.20.4/git/etcd-dddddddddddd"; sleep 1; run_stage
+# A patch bump alone no longer changes the project set (ocp-4.20 stays), so
+# change it through the cap: keep-patches 2 adds ocp-4.20.3 next to ocp-4.20.
+mkdir -p "$SRV/sources-ocp4.20.4/git/etcd-dddddddddddd"
+printf '4.20\nkeep-patches: 2\n' > "$CFG/opengrok-minors.txt"; sleep 1; run_stage
+check "keep-patches 2: newest is ocp-<minor>, the older kept one ocp-<patch>" \
+      '[ "$(head -n1 "$SRV/opengrok-src/ocp-4.20/_version.txt")" = "4.20.4" ] && [ -L "$SRV/opengrok-src/ocp-4.20.3" ]'
 run_stage --apply-plan "$PLAN"; rc=$?
 check "re-staged project set -> stale plan refused" '[ "$rc" -ne 0 ] && [ -d "$D/index/ocp-4.19.9" ]'
+printf '4.20\nkeep-patches: 1\n' > "$CFG/opengrok-minors.txt"
+mkdir -p "$D/xref/ocp-4.20.3"   # data left behind once ocp-4.20.3 drops out again
 
 run_stage --plan-out "$PLAN"; rc=$?
 check "real run + --plan-out writes a plan, deletes nothing" '[ "$rc" -eq 0 ] && [ -d "$D/index/ocp-4.19.9" ]'
@@ -183,7 +194,7 @@ check "matching plan applies" '[ "$rc" -eq 0 ]'
 check "exactly the planned paths are deleted" \
       '[ ! -e "$D/index/ocp-4.19.9" ] && [ ! -e "$D/xref/ocp-4.19.9" ] && [ ! -e "$D/xref/ocp-4.20.3" ]'
 check "staged project data and the staging tree are untouched" \
-      '[ -L "$SRV/opengrok-src/ocp-4.20.4" ] && [ -d "$D/index" ]'
+      '[ -L "$SRV/opengrok-src/ocp-4.20" ] && [ -d "$D/xref/ocp-4.20" ] && [ -d "$D/index" ]'
 
 mkdir -p "$D/index/ocp-4.17.1"
 run_stage --prune-index --unpinned; rc=$?
@@ -207,26 +218,28 @@ printf 'dir\n' > "$M/by-ocp/4.22.1/git/INDEX.tsv"
 printf '4.21\n4.22\nkeep-patches: 1\n' > "$CFG/opengrok-minors.txt"
 run_stage; rc=$?
 check "per-minor: a view under the wrong minor's casket is ignored" \
-      '[ "$(readlink "$SRV/opengrok-src/ocp-4.22.1/etcd")" = "$SRV/sources-ocp4.22.1/git/etcd-444444444444" ]'
+      '[ "$(readlink "$SRV/opengrok-src/ocp-4.22/etcd")" = "$SRV/sources-ocp4.22.1/git/etcd-444444444444" ]'
 check "per-minor: a non x.y.z view name is not a patch" '[ ! -e "$SRV/opengrok-src/ocp-4.21.9-rc.0" ]'
 check "per-minor: real run exits 0" '[ "$rc" -eq 0 ]'
-check "per-minor: newest view staged as ocp-<patch>" '[ -L "$SRV/opengrok-src/ocp-4.21.2" ]'
+check "per-minor: newest view staged as ocp-<minor>" \
+      '[ -L "$SRV/opengrok-src/ocp-4.21" ] && [ "$(head -n1 "$SRV/opengrok-src/ocp-4.21/_version.txt")" = "4.21.2" ]'
 check "per-minor: a view wins over the legacy mount of the same patch" \
-      '[ "$(readlink "$SRV/opengrok-src/ocp-4.21.2/etcd")" = "$M/git/etcd-222222222222" ]'
+      '[ "$(readlink "$SRV/opengrok-src/ocp-4.21/etcd")" = "$M/git/etcd-222222222222" ]'
 check "per-minor: component links the pool tree directly, not the view link" \
-      '[ ! -L "$(readlink "$SRV/opengrok-src/ocp-4.21.2/etcd")" ]'
+      '[ ! -L "$(readlink "$SRV/opengrok-src/ocp-4.21/etcd")" ]'
 # /srv reached through an alias: the link must stay under SRV_ROOT, the only
 # path the OpenGrok container has (readlink -f would canonicalize it away).
 ln -s "$SRV" "$T/srv-alias"
 SRV_REAL="$SRV"; SRV="$T/srv-alias"; sleep 1; run_stage; rc=$?; SRV="$SRV_REAL"
 check "per-minor: only the view hop is resolved, not the SRV_ROOT alias" \
-      '[ "$rc" -eq 0 ] && [ "$(readlink "$T/srv-alias/opengrok-src/ocp-4.21.2/etcd")" = "$T/srv-alias/sources-ocp4.21/git/etcd-222222222222" ]'
+      '[ "$rc" -eq 0 ] && [ "$(readlink "$T/srv-alias/opengrok-src/ocp-4.21/etcd")" = "$T/srv-alias/sources-ocp4.21/git/etcd-222222222222" ]'
 check "per-minor: keep-patches still caps the views" '[ ! -e "$SRV/opengrok-src/ocp-4.21.1" ]'
-check "per-minor: the minor root is not a project" '[ ! -e "$SRV/opengrok-src/ocp-4.21" ]'
+check "per-minor: the minor casket root is not staged as its own project" \
+      '[ ! -e "$SRV/opengrok-src/ocp-4.21/by-ocp" ] && [ ! -e "$SRV/opengrok-src/ocp-4.21/meta" ]'
 printf '4.21\nkeep-patches: 0\n' > "$CFG/opengrok-minors.txt"
 sleep 1; run_stage
 check "per-minor: keep-patches 0 stages every view" \
-      '[ "$(readlink "$SRV/opengrok-src/ocp-4.21.1/etcd")" = "$M/git/etcd-111111111111" ]'
+      '[ "$(readlink "$SRV/opengrok-src/ocp-4.21.1/etcd")" = "$M/git/etcd-111111111111" ] && [ "$(readlink "$SRV/opengrok-src/ocp-4.21/etcd")" = "$M/git/etcd-222222222222" ]'
 
 echo "# stage-sources.sh: certified/community catalogs are not indexed (issue #53)"
 mkdir -p "$SRV/sources-ocp4.21-operators/git/op-aaaaaaa" \

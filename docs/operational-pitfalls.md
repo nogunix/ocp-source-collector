@@ -269,8 +269,8 @@ Two things this rollout settled:
 ### keep-patches cap and the variant-key trap
 
 (2026-07-29) `config/opengrok-minors.txt` carries a `keep-patches: N` cap that
-`stage-sources.sh` applies to the patch-scoped projects (`ocp-<ver>`,
-`srpms-<ver>`); **production runs `keep-patches: 1`** — only the newest
+`stage-sources.sh` applies to the patch-scoped projects (`ocp-*`,
+`srpms-*`); **production runs `keep-patches: 1`** — only the newest
 z-stream of each indexed minor is in OpenGrok. Phase A keeps every z-stream —
 then as one additive mount per patch, since #40 as `by-ocp/<patch>/` views in
 one per-minor casket — so nothing was bounding the OpenGrok project list. Measured cost of one
@@ -297,6 +297,17 @@ been indexed at the price of every default-installed package. Each track now
 keeps its own newest N (`track_of` exposes the same key for the skip log,
 which until then printed a minor that was not what the decision was made on).
 Any future variant (`-el10`) inherits this for free.
+
+
+**Minor-named projects (2027-01, #53)**: even capped, a patch-named project
+(`ocp-4.22.26` -> `ocp-4.22.27`) meant every z-stream bump built a fresh ~33G
+index and orphaned the old one. The newest kept patch is now staged as
+`ocp-<minor>` / `srpms-<minor>[-variant]` (patch recorded in
+`<proj>/_version.txt`; `lib-stage.sh project_name`), so a bump re-points the
+same project and OpenGrok re-indexes in place. Older patches kept by
+`keep-patches > 1` still get `ocp-<patch>`. The first restage after the switch
+orphans every old patch-named project once; clear them with the usual prune
+plan.
 
 ### Never rm -rf the staging tree while the container is up
 
@@ -581,7 +592,7 @@ layered-4.18/service-registry-operator"; it was never an indexing bug. 97 of
 - 9: same, on non-openshift repos (migtools, open-telemetry, ViaQ).
 
 Fixes: `stage-sources.sh` writes a `SOURCE-NOT-COLLECTED.txt` naming the
-per-component reason (and the `ocp-<patch>` project when the payload happens to
+per-component reason (and the `ocp-<minor>` project when the payload happens to
 have that repo) instead of an empty dir — symlinking the Phase A copies in was
 rejected at ~20G of SSD per minor for 1.6G of shared infra source.
 Since 2026-09-25 those notes live in `layered-<minor>/_not-collected/<product>.txt`.

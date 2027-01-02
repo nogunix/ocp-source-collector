@@ -17,7 +17,7 @@ ripgrep scan of a whole mount takes ~2 min (decompression). So broad search goes
 through OpenGrok's prebuilt index; ripgrep is used only **scoped to a `path`**
 (resolve first, then grep — ~seconds). Whole-mount ripgrep is deliberately
 refused with guidance. OpenGrok indexes **all phases incl. b-operand** (projects
-`ocp-<patch>` / `operators-<minor>` / `srpms` / `layered-<minor>`, the last added
+`ocp-<minor>` / `operators-<minor>` / `srpms-<minor>[-variant]` / `layered-<minor>`, the last added
 2026-06-08); the scoped-ripgrep path remains for any tree or when OpenGrok is down.
 
 ## Tools
@@ -57,8 +57,9 @@ that payload patch plus the minor-scoped B / b-operand mounts.
 
 All read-only; paths are confined to `/srv/sources-*` (`backends.safe_path`).
 OpenGrok endpoint via `OPENGROK_URL` (default `http://localhost:8080`); start it
-with `../opengrok/scripts/run-opengrok.sh`. Project names: `ocp-<patch>` (A),
-`operators-<minor>` (C), `srpms` (B).
+with `../opengrok/scripts/run-opengrok.sh`. Project names: `ocp-<minor>` (A),
+`srpms-<minor>[-variant]` (A-rpm), `operators-<minor>` (B), `layered-<minor>`
+(B-operand); an older patch kept by `keep-patches > 1` is `ocp-<patch>`.
 
 ## Setup
 

@@ -14,12 +14,12 @@ podman as-is (no custom build required).
         v
 /srv/opengrok-src/          clean symlink tree (real dir; each project is a symlink
                             into the current generation under /srv/opengrok-src.gen/)
-  ├── ocp-<ver>/<comp>       -> /srv/sources-ocp<ver>/git/<comp>-<sha>              (A x9: 4.14-4.22)
+  ├── ocp-<minor>/<comp>     -> /srv/sources-ocp<ver>/git/<comp>-<sha>              (A x9: 4.14-4.22)
   │                             or /srv/sources-ocp<minor>/git/<comp>-<sha>           (A per-minor casket: one project
   │                                                                                    per by-ocp/<ver>/ view, issue #40)
   ├── operators-<minor>/..   -> /srv/sources-ocp<minor>-operators/git/..            (B x8+)
   ├── layered-<minor>/<prod> -> /srv/sources-layered-ocp<minor>/<prod>/git/..       (B-operand x8)
-  └── srpms-<ver>/<pkg>      -> /srv/sources-ocp-srpms/srpms/<NEVR>                 (A-rpm, one project per OCP version)
+  └── srpms-<minor>[-variant]/<pkg> -> /srv/sources-ocp-srpms/srpms/<NEVR>          (A-rpm, one project per OCP version)
         |  run-opengrok.sh binds staging at /opengrok/src + /srv once (ro,rslave) and starts the container
         v
 podman container casket-ocp-grok   :8080  OpenGrok Web UI  * rootless (regular user that owns the repo) -- do NOT run with sudo
@@ -49,7 +49,7 @@ podman container casket-ocp-grok   :8080  OpenGrok Web UI  * rootless (regular u
 
 > **z-stream index cap (2026-07-29)**: `config/opengrok-minors.txt`'s
 > `keep-patches: N` (production = **1** = only the newest z-stream per minor)
-> limits patch-scoped projects (`ocp-<ver>`, `srpms-<ver>`). Phase A's swap is
+> limits patch-scoped projects (`ocp-*`, `srpms-*`). Phase A's swap is
 > additive -- old patch mounts stay `live` permanently (seeing past patches
 > accurately is a core value of the caskets), and `casket-cleanup.sh` only
 > deletes `retired` entries, so without a cap the project count grows without
@@ -58,6 +58,14 @@ podman container casket-ocp-grok   :8080  OpenGrok Web UI  * rootless (regular u
 > mounted and remain searchable via ripgrep / casket-mcp (only the index is
 > skipped). Orphaned `index`/`xref` from dropped patches are cleaned up with
 > a reviewed prune plan (`--plan-out` then `--apply-plan`, see below).
+
+> **Minor-named projects (2027-01, #53)**: the newest kept patch of each minor
+> is staged as `ocp-<minor>` / `srpms-<minor>[-variant]`, with the patch in
+> `<proj>/_version.txt`; only older patches kept by `keep-patches > 1` are
+> named `ocp-<patch>`. A z-stream bump therefore re-points the same project
+> and OpenGrok re-indexes it in place instead of building a new ~33G index.
+> The first restage after this change orphans the old patch-named projects
+> once -- prune them with a plan as usual.
 
 ## Scripts (`scripts/`)
 
@@ -151,9 +159,9 @@ Preview before a real re-stage (no root, nothing written outside `$TMPDIR`):
 
 ```bash
 ./scripts/stage-sources.sh --dry-run
-#   + ocp-4.20.30                       new project
-#   - ocp-4.20.29                       project that goes away
-#   ~ layered-4.20  (+3 -1 ~2 entries)  contents differ
+#   + ocp-4.22                          new project
+#   - ocp-4.18                          project that goes away (minor left the whitelist)
+#   ~ ocp-4.20  (+3 -1 ~40 entries)     contents differ (e.g. a z-stream bump)
 #   orphan projects: ocp-4.20.29        what a prune plan would delete later
 ```
 

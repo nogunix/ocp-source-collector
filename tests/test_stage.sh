@@ -68,6 +68,19 @@ echo "# track_of"
 [[ "$(track_of 4.20.32-extensions)" == "4.20-extensions" ]] \
     && pass "variant keeps its suffix" || bad "variant keeps its suffix"
 
+echo "# project_name — minor-named newest, patch-named older (#53)"
+# pn <desc> <prefix> <ver> <space-separated kept> <want>
+pn() {
+    local got; got="$(project_name "$2" "$3" "$(printf '%s\n' $4)")"
+    [[ "$got" == "$5" ]] && pass "$1" || { bad "$1"; printf '       got=[%s] want=[%s]\n' "$got" "$5"; }
+}
+pn "keep=1: the only patch is named after the minor" ocp 4.22.27 "4.22.27" ocp-4.22
+pn "keep=2: newest takes the minor name" ocp 4.22.10 "4.22.5 4.22.10" ocp-4.22
+pn "keep=2: older keeps the patch name (sort -V, not lexical)" ocp 4.22.5 "4.22.5 4.22.10" ocp-4.22.5
+pn "variants are their own tracks" srpms 4.22.22-el10 "4.22.22 4.22.22-el10 4.22.22-extensions" srpms-4.22-el10
+pn "base is not shadowed by a variant" srpms 4.22.22 "4.22.22 4.22.22-el10" srpms-4.22
+pn "minors do not mix" ocp 4.20.51 "4.20.51 4.22.27" ocp-4.20
+
 echo "# edge cases"
 caps "empty input" 2 "" ""
 caps "single version" 2 "4.22.5" "4.22.5"

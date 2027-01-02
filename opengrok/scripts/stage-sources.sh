@@ -9,11 +9,16 @@
 # project/file paths. This script produces:
 #
 #   /srv/opengrok-src/
-#   ├── ocp-<ver>/<clean-name>      -> /srv/sources-ocp<ver>/git/<name>-<sha>      (Phase A, per-patch)
+#   ├── ocp-<minor>/<clean-name>    -> /srv/sources-ocp<ver>/git/<name>-<sha>      (Phase A, per-patch)
 #   │                                  or /srv/sources-ocp<minor>/git/<name>-<sha>    (Phase A, per-minor by-ocp/<ver>/)
 #   ├── operators-<minor>/<clean>   -> /srv/sources-ocp<minor>-operators/git/...   (Phase B)
 #   ├── layered-<minor>/<product>/  -> Phase B-operand per-product git trees
-#   └── srpms-<ver>/<pkg>           -> /srv/sources-ocp-srpms/srpms/<NEVR>        (Phase A-rpm, one project per OCP version)
+#   └── srpms-<minor>[-variant]/<pkg> -> /srv/sources-ocp-srpms/srpms/<NEVR>      (Phase A-rpm, one project per OCP version)
+#
+# Patch-scoped projects (ocp-*, srpms-*) are named after the minor for the
+# newest kept patch and after the patch only for older ones kept by
+# keep-patches > 1 (lib-stage.sh project_name); <proj>/_version.txt records
+# which patch a minor-named project currently holds.
 #
 # Only `git/` (the components' own source) is staged. Each casket also carries
 # `deps/` -- the ~700k language-level dependency sources collected 2026-07-26 --
@@ -29,7 +34,7 @@
 # Phase B-operand (97 of 146 layered-4.18 products as of 2026-07-29) and an
 # empty project reads to a user as a broken index, since /xref/<proj>/<name>/
 # 404s. The note names the reason per component and, where the payload happens
-# to carry the same repo, the ocp-<patch> project that has the exact commit.
+# to carry the same repo, the ocp-<minor> project that has the exact commit.
 #
 # Only minors listed in config/opengrok-minors.txt are staged. Unlisted
 # minors remain searchable via ripgrep through casket-mcp.
@@ -43,7 +48,7 @@
 # SSD (19G index + 14G xref, measured 2026-07-29) against ~2.6G of HDD for the
 # casket itself. The cap bounds the *index* only: every patch stays mounted
 # under /srv/sources-ocp<patch> and stays reachable via ripgrep/casket-mcp.
-# Applies to the patch-scoped phases (A: ocp-<ver>, A-rpm: srpms-<ver>);
+# Applies to the patch-scoped phases (A: ocp-*, A-rpm: srpms-*);
 # B/B-operand are minor-scoped and unaffected.
 #
 # Dropping a patch out of the cap leaves its index/xref behind under
@@ -266,7 +271,7 @@ is_allowed() {
 # against ~20G/minor for the alternative of symlinking the Phase A copies in
 # (1.6G of shared infra source x ~13 index+xref multiplier, measured 4.18).
 EMPTY=""
-PHASE_A_MAP="$(mktemp)"        # minor TAB repo TAB ocp-<ver>/<dir>
+PHASE_A_MAP="$(mktemp)"        # minor TAB repo TAB <ocp project>/<dir>
 
 # Where this run builds. A real run builds next to the published tree (same
 # filesystem, so the final rename of the build dir is atomic and the published
@@ -391,8 +396,18 @@ fi
 #   per-minor  /srv/sources-ocp<minor>/by-ocp/<ver>/  one view per collected
 #              patch, laid out like a per-patch root; git/<dir> link into the
 #              minor's pooled git/
-# Either way a patch is one ocp-<ver> project. A patch present in both (mid-
-# migration) is staged from the per-minor view, the casket that replaces it.
+# Either way a patch is one project: ocp-<minor> for the newest kept patch of
+# the minor, ocp-<ver> for older ones kept by keep-patches > 1 (project_name,
+# issue #53). A patch present in both (mid-migration) is staged from the
+# per-minor view, the casket that replaces it.
+# write_version <projdir> <patch> <source>: the project name no longer carries
+# the patch (project_name), so record which release the tree is. Skipped when
+# the project was not created (no source tree at all).
+write_version() {
+  [ -d "$1" ] || return 0
+  printf '%s\n# staged from %s\n' "$2" "$3" > "$1/_version.txt"
+}
+
 declare -A A_UNIT=()
 for m in "$SRV_ROOT"/sources-ocp[0-9]*.[0-9]*.[0-9]*; do
   [ -d "$m/git" ] || continue
@@ -422,17 +437,19 @@ for ver in $(printf '%s' "$a_all" | sort -V); do
     log "Phase A: ocp-$ver (skipped — not among the newest $KEEP_PATCHES patches of $(track_of "$ver"); still mounted at ${A_UNIT[$ver]})"
     continue
   fi
-  log "Phase A: ocp-$ver"
-  stage_or_note_empty "${A_UNIT[$ver]}/git" "$BUILD_DIR/ocp-$ver" "${ver%.*}"
+  proj="$(project_name ocp "$ver" "$a_keep")"
+  log "Phase A: $proj ($ver)"
+  stage_or_note_empty "${A_UNIT[$ver]}/git" "$BUILD_DIR/$proj" "${ver%.*}"
+  write_version "$BUILD_DIR/$proj" "$ver" "${A_UNIT[$ver]}"
   # repo -> staged project path, so a layered product that could not fetch a
   # repo can at least point at the payload build of it. Only 17 of the 82
   # unfetchable layered-4.18 repos are in the payload (measured 2026-07-30) --
   # metallb, sriov-*, velero, ViaQ/*, migtools/* are layered-only and are NOT
   # covered by Phase A, so this is a partial pointer, never a substitute.
-  # Keyed by minor: a layered-4.18 product must be pointed at ocp-4.18.48, never
+  # Keyed by minor: a layered-4.18 product must be pointed at ocp-4.18, never
   # at another minor's payload.
   idx="${A_UNIT[$ver]}/git/INDEX.tsv"
-  [ -r "$idx" ] && awk -F'\t' -v p="ocp-$ver" -v m="${ver%.*}" 'FNR>1 && $2!="" {
+  [ -r "$idx" ] && awk -F'\t' -v p="$proj" -v m="${ver%.*}" 'FNR>1 && $2!="" {
       d=$1; sub(/-[0-9a-f]{7,40}$/, "", d); print m"\t"$2"\t"p"/"d
   }' "$idx" >> "$PHASE_A_MAP"
 done
@@ -502,8 +519,9 @@ for m in "$SRV_ROOT"/sources-layered-ocp[0-9]*; do
   fi
 done
 
-# Phase A-rpm: stage SRPMs as ONE PROJECT PER OCP VERSION (srpms-<ver>), to
-# mirror the Phase A/B git layout (ocp-<ver>, operators-<minor>). Each project
+# Phase A-rpm: stage SRPMs as ONE PROJECT PER OCP VERSION (srpms-<minor>[-variant]
+# for the newest kept patch, srpms-<ver> for older ones -- project_name), to
+# mirror the Phase A/B git layout (ocp-<minor>, operators-<minor>). Each project
 # is exactly that release's SRPM set, taken from by-ocp/<ver>/<name> ->
 # srpms/<NEVR>. Unlike git sources, SRPMs are heavily shared across minors, so
 # a shared NEVR gets indexed once per version project it appears in (~1.55x the
@@ -531,7 +549,8 @@ if [ -d "$srpms_dir/by-ocp" ]; then
       continue
     fi
     ocp_ver="$srpms_dir/by-ocp/$ver/"
-    proj="$BUILD_DIR/srpms-$ver"
+    pname="$(project_name srpms "$ver" "$s_keep")"
+    proj="$BUILD_DIR/$pname"
     mkdir -p "$proj"
     n=0
     for pkg in "$ocp_ver"*/; do
@@ -542,7 +561,8 @@ if [ -d "$srpms_dir/by-ocp" ]; then
       ln -sfn "$real" "$proj/$name"
       n=$((n + 1))
     done
-    log "Phase A-rpm: srpms-$ver ($n SRPMs)"
+    write_version "$proj" "$ver" "$srpms_dir/by-ocp/$ver"
+    log "Phase A-rpm: $pname ($ver, $n SRPMs)"
   done
 else
   log "Phase A-rpm: srpms (skipped — by-ocp/ not found)"

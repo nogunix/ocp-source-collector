@@ -12,7 +12,10 @@
 # without this the project list grows by ~33G of SSD (19G index + 14G xref)
 # per z-stream, per minor. Capped-out patches stay mounted and stay
 # searchable via ripgrep/casket-mcp; only the OpenGrok index skips them.
-# Affects the patch-scoped projects (ocp-<ver>, srpms-<ver>) only.
+# Affects the patch-scoped projects (ocp-*, srpms-*) only. The newest kept
+# patch of each minor is staged as ocp-<minor> / srpms-<minor>[-variant]
+# (its patch in <proj>/_version.txt), older kept ones as ocp-<patch>, so a
+# z-stream bump re-indexes one project in place (issue #53).
 #
 # 1 = index only the newest z-stream of each minor. Cross-patch diffing
 # within one minor then has to go through ripgrep/casket-mcp rather than the
