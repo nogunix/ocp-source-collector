@@ -12,8 +12,6 @@
 #   ├── ocp-<ver>/<clean-name>      -> /srv/sources-ocp<ver>/git/<name>-<sha>      (Phase A, per-patch)
 #   │                                  or /srv/sources-ocp<minor>/git/<name>-<sha>    (Phase A, per-minor by-ocp/<ver>/)
 #   ├── operators-<minor>/<clean>   -> /srv/sources-ocp<minor>-operators/git/...   (Phase B)
-#   ├── certified-<minor>/<clean>   -> /srv/sources-ocp<minor>-certified-.../git/  (Phase B-certified)
-#   ├── community-<minor>/<clean>   -> /srv/sources-ocp<minor>-community-.../git/  (Phase B-community)
 #   ├── layered-<minor>/<product>/  -> Phase B-operand per-product git trees
 #   └── srpms-<ver>/<pkg>           -> /srv/sources-ocp-srpms/srpms/<NEVR>        (Phase A-rpm, one project per OCP version)
 #
@@ -441,16 +439,19 @@ done
 sort -u -o "$PHASE_A_MAP" "$PHASE_A_MAP"
 
 # Phase B: /srv/sources-ocp<minor>-operators/  (minor like 4.20).
-# The certified/community catalog mounts also match this glob — route them
-# to their own catalog-<minor> project names instead.
+# The certified/community catalog mounts also match this glob. They are no
+# longer indexed (issue #53: third-party catalogs, rebuilt on demand, never
+# registry-tracked, and already lagging a minor behind), so skip them
+# explicitly -- falling through would stage them as "operators-4.20-certified".
 for m in "$SRV_ROOT"/sources-ocp[0-9]*-operators; do
   [ -d "$m/git" ] || continue
   base="$(basename "$m" | sed -E 's/^sources-ocp//; s/-operators$//')"
   case "$base" in
-    *-certified)  minor="${base%-certified}";  proj="certified-$minor" ;;
-    *-community)  minor="${base%-community}";  proj="community-$minor" ;;
-    *)            minor="$base";               proj="operators-$minor" ;;
+    *-certified|*-community)
+      log "Phase B: $(basename "$m") (skipped — certified/community are not indexed)"
+      continue ;;
   esac
+  minor="$base"; proj="operators-$minor"
   is_allowed "$minor" || { log "Phase B: $proj (skipped)"; continue; }
   log "Phase B: $proj"
   stage_or_note_empty "$m/git" "$BUILD_DIR/$proj" "$minor"

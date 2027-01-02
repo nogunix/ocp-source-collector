@@ -2,7 +2,7 @@
 
 An [OpenGrok](https://oracle.github.io/opengrok/) container that lets you
 search symbols, cross-references, and full text across the collected OCP
-release sources (Phase A / A-rpm / B / B-operand + certified/community catalogs)
+release sources (Phase A / A-rpm / B / B-operand)
 from a web browser. Uses the official `docker.io/opengrok/docker` image with
 podman as-is (no custom build required).
 
@@ -18,8 +18,6 @@ podman as-is (no custom build required).
   │                             or /srv/sources-ocp<minor>/git/<comp>-<sha>           (A per-minor casket: one project
   │                                                                                    per by-ocp/<ver>/ view, issue #40)
   ├── operators-<minor>/..   -> /srv/sources-ocp<minor>-operators/git/..            (B x8+)
-  ├── certified-<minor>/..   -> /srv/sources-ocp<minor>-certified-operators/git/..  (certified x9)
-  ├── community-<minor>/..   -> /srv/sources-ocp<minor>-community-operators/git/..  (community x9)
   ├── layered-<minor>/<prod> -> /srv/sources-layered-ocp<minor>/<prod>/git/..       (B-operand x8)
   └── srpms-<ver>/<pkg>      -> /srv/sources-ocp-srpms/srpms/<NEVR>                 (A-rpm, one project per OCP version)
         |  run-opengrok.sh binds staging at /opengrok/src + /srv once (ro,rslave) and starts the container
@@ -42,9 +40,12 @@ podman container casket-ocp-grok   :8080  OpenGrok Web UI  * rootless (regular u
 > CSI sidecar builds came back) goes under `_sidecar-only/<product>/`. Those
 > trees stay indexed, because none of them is the payload commit;
 > `_sidecar-only/README.txt` lists each one's commit next to the payload build.
-> certified/community catalogs added 2026-07-11 --
-> `stage-sources.sh` detects `-certified-operators` / `-community-operators` mounts
-> and routes them to `certified-<minor>` / `community-<minor>` projects.
+> certified/community catalogs were indexed as `certified-<minor>` /
+> `community-<minor>` from 2026-07-11 until issue #53 (2027-01) dropped them:
+> third-party catalogs, rebuilt on demand, never registry-tracked, and already a
+> minor behind. `stage-sources.sh` now skips any `-certified-operators` /
+> `-community-operators` mount it still finds; their rows are gone from
+> `config/static-mounts.tsv`, so `casket-mounts.sh --apply` unmounts them.
 
 > **z-stream index cap (2026-07-29)**: `config/opengrok-minors.txt`'s
 > `keep-patches: N` (production = **1** = only the newest z-stream per minor)
