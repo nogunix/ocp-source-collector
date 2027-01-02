@@ -176,15 +176,15 @@ check "changed orphan set -> stale plan refused, nothing deleted" \
       '[ "$rc" -ne 0 ] && grep -q "stale plan" "$T/stage.log" && [ -d "$D/index/ocp-4.19.9" ] && [ -d "$D/index/ocp-4.18.1" ]'
 rmdir "$D/index/ocp-4.18.1"
 # A patch bump alone no longer changes the project set (ocp-4.20 stays), so
-# change it through the cap: keep-patches 2 adds ocp-4.20.3 next to ocp-4.20.
+# change it through the cap: keep-patches 2 switches to patch names.
 mkdir -p "$SRV/sources-ocp4.20.4/git/etcd-dddddddddddd"
 printf '4.20\nkeep-patches: 2\n' > "$CFG/opengrok-minors.txt"; sleep 1; run_stage
-check "keep-patches 2: newest is ocp-<minor>, the older kept one ocp-<patch>" \
-      '[ "$(head -n1 "$SRV/opengrok-src/ocp-4.20/_version.txt")" = "4.20.4" ] && [ -L "$SRV/opengrok-src/ocp-4.20.3" ]'
+check "keep-patches 2: every kept patch is patch-named" \
+      '[ -L "$SRV/opengrok-src/ocp-4.20.4" ] && [ -L "$SRV/opengrok-src/ocp-4.20.3" ] && [ ! -e "$SRV/opengrok-src/ocp-4.20" ]'
 run_stage --apply-plan "$PLAN"; rc=$?
 check "re-staged project set -> stale plan refused" '[ "$rc" -ne 0 ] && [ -d "$D/index/ocp-4.19.9" ]'
 printf '4.20\nkeep-patches: 1\n' > "$CFG/opengrok-minors.txt"
-mkdir -p "$D/xref/ocp-4.20.3"   # data left behind once ocp-4.20.3 drops out again
+mkdir -p "$D/xref/ocp-4.20.3"   # data left behind once the patch names go away again
 
 run_stage --plan-out "$PLAN"; rc=$?
 check "real run + --plan-out writes a plan, deletes nothing" '[ "$rc" -eq 0 ] && [ -d "$D/index/ocp-4.19.9" ]'
@@ -238,8 +238,8 @@ check "per-minor: the minor casket root is not staged as its own project" \
       '[ ! -e "$SRV/opengrok-src/ocp-4.21/by-ocp" ] && [ ! -e "$SRV/opengrok-src/ocp-4.21/meta" ]'
 printf '4.21\nkeep-patches: 0\n' > "$CFG/opengrok-minors.txt"
 sleep 1; run_stage
-check "per-minor: keep-patches 0 stages every view" \
-      '[ "$(readlink "$SRV/opengrok-src/ocp-4.21.1/etcd")" = "$M/git/etcd-111111111111" ] && [ "$(readlink "$SRV/opengrok-src/ocp-4.21/etcd")" = "$M/git/etcd-222222222222" ]'
+check "per-minor: keep-patches 0 stages every view, patch-named" \
+      '[ "$(readlink "$SRV/opengrok-src/ocp-4.21.1/etcd")" = "$M/git/etcd-111111111111" ] && [ "$(readlink "$SRV/opengrok-src/ocp-4.21.2/etcd")" = "$M/git/etcd-222222222222" ]'
 
 echo "# stage-sources.sh: certified/community catalogs are not indexed (issue #53)"
 mkdir -p "$SRV/sources-ocp4.21-operators/git/op-aaaaaaa" \

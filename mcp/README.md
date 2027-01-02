@@ -59,7 +59,10 @@ All read-only; paths are confined to `/srv/sources-*` (`backends.safe_path`).
 OpenGrok endpoint via `OPENGROK_URL` (default `http://localhost:8080`); start it
 with `../opengrok/scripts/run-opengrok.sh`. Project names: `ocp-<minor>` (A),
 `srpms-<minor>[-variant]` (A-rpm), `operators-<minor>` (B), `layered-<minor>`
-(B-operand); an older patch kept by `keep-patches > 1` is `ocp-<patch>`.
+(B-operand); under a `keep-patches` other than 1, `ocp-<patch>` /
+`srpms-<patch>`. Search hits carry `version` (the patch, from the project's
+`_version.txt`) and OpenGrok hits whose line no longer matches the file (index
+not yet caught up with a z-stream bump) carry `stale: true`.
 
 ## Setup
 

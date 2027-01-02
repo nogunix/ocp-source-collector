@@ -301,13 +301,17 @@ Any future variant (`-el10`) inherits this for free.
 
 **Minor-named projects (2027-01, #53)**: even capped, a patch-named project
 (`ocp-4.22.26` -> `ocp-4.22.27`) meant every z-stream bump built a fresh ~33G
-index and orphaned the old one. The newest kept patch is now staged as
+index and orphaned the old one. Under `keep-patches: 1` the project is now
 `ocp-<minor>` / `srpms-<minor>[-variant]` (patch recorded in
 `<proj>/_version.txt`; `lib-stage.sh project_name`), so a bump re-points the
-same project and OpenGrok re-indexes in place. Older patches kept by
-`keep-patches > 1` still get `ocp-<patch>`. The first restage after the switch
-orphans every old patch-named project once; clear them with the usual prune
-plan.
+same project and OpenGrok re-indexes in place. Any other cap keeps
+`ocp-<patch>` names: naming only the newest after the minor would rename the
+previous newest on every bump, a full index on top of the in-place one. The
+first restage after the switch orphans every old patch-named project once;
+clear them with the usual prune plan. Until a bump's re-index finishes, the
+index still describes the previous patch while the files are the new one;
+casket-mcp marks OpenGrok hits whose line no longer matches the file
+`stale: true` and reports each hit's patch as `version`.
 
 ### Never rm -rf the staging tree while the container is up
 

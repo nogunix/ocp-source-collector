@@ -59,13 +59,14 @@ podman container casket-ocp-grok   :8080  OpenGrok Web UI  * rootless (regular u
 > skipped). Orphaned `index`/`xref` from dropped patches are cleaned up with
 > a reviewed prune plan (`--plan-out` then `--apply-plan`, see below).
 
-> **Minor-named projects (2027-01, #53)**: the newest kept patch of each minor
-> is staged as `ocp-<minor>` / `srpms-<minor>[-variant]`, with the patch in
-> `<proj>/_version.txt`; only older patches kept by `keep-patches > 1` are
-> named `ocp-<patch>`. A z-stream bump therefore re-points the same project
-> and OpenGrok re-indexes it in place instead of building a new ~33G index.
-> The first restage after this change orphans the old patch-named projects
-> once -- prune them with a plan as usual.
+> **Minor-named projects (2027-01, #53)**: under `keep-patches: 1` the
+> patch-scoped projects are `ocp-<minor>` / `srpms-<minor>[-variant]`, with the
+> patch in `<proj>/_version.txt` (any other cap keeps `ocp-<patch>` names). A
+> z-stream bump therefore re-points the same project and OpenGrok re-indexes it
+> in place instead of building a new ~33G index. Until that re-index finishes
+> the web UI shows the previous patch's xref; casket-mcp flags such hits
+> `stale: true`. The first restage after this change orphans the old
+> patch-named projects once -- prune them with a plan as usual.
 
 ## Scripts (`scripts/`)
 

@@ -15,10 +15,10 @@
 #   ├── layered-<minor>/<product>/  -> Phase B-operand per-product git trees
 #   └── srpms-<minor>[-variant]/<pkg> -> /srv/sources-ocp-srpms/srpms/<NEVR>      (Phase A-rpm, one project per OCP version)
 #
-# Patch-scoped projects (ocp-*, srpms-*) are named after the minor for the
-# newest kept patch and after the patch only for older ones kept by
-# keep-patches > 1 (lib-stage.sh project_name); <proj>/_version.txt records
-# which patch a minor-named project currently holds.
+# Patch-scoped projects (ocp-*, srpms-*) are named after the minor under the
+# production keep-patches: 1 and after the patch under any other cap
+# (lib-stage.sh project_name); <proj>/_version.txt records which patch a
+# project holds.
 #
 # Only `git/` (the components' own source) is staged. Each casket also carries
 # `deps/` -- the ~700k language-level dependency sources collected 2026-07-26 --
@@ -396,9 +396,8 @@ fi
 #   per-minor  /srv/sources-ocp<minor>/by-ocp/<ver>/  one view per collected
 #              patch, laid out like a per-patch root; git/<dir> link into the
 #              minor's pooled git/
-# Either way a patch is one project: ocp-<minor> for the newest kept patch of
-# the minor, ocp-<ver> for older ones kept by keep-patches > 1 (project_name,
-# issue #53). A patch present in both (mid-migration) is staged from the
+# Either way a patch is one project: ocp-<minor> under keep-patches: 1,
+# ocp-<ver> under any other cap (project_name, issue #53). A patch present in both (mid-migration) is staged from the
 # per-minor view, the casket that replaces it.
 # write_version <projdir> <patch> <source>: the project name no longer carries
 # the patch (project_name), so record which release the tree is. Skipped when
@@ -437,7 +436,7 @@ for ver in $(printf '%s' "$a_all" | sort -V); do
     log "Phase A: ocp-$ver (skipped — not among the newest $KEEP_PATCHES patches of $(track_of "$ver"); still mounted at ${A_UNIT[$ver]})"
     continue
   fi
-  proj="$(project_name ocp "$ver" "$a_keep")"
+  proj="$(project_name ocp "$ver" "$KEEP_PATCHES")"
   log "Phase A: $proj ($ver)"
   stage_or_note_empty "${A_UNIT[$ver]}/git" "$BUILD_DIR/$proj" "${ver%.*}"
   write_version "$BUILD_DIR/$proj" "$ver" "${A_UNIT[$ver]}"
@@ -520,7 +519,7 @@ for m in "$SRV_ROOT"/sources-layered-ocp[0-9]*; do
 done
 
 # Phase A-rpm: stage SRPMs as ONE PROJECT PER OCP VERSION (srpms-<minor>[-variant]
-# for the newest kept patch, srpms-<ver> for older ones -- project_name), to
+# under keep-patches: 1, srpms-<ver> otherwise -- project_name), to
 # mirror the Phase A/B git layout (ocp-<minor>, operators-<minor>). Each project
 # is exactly that release's SRPM set, taken from by-ocp/<ver>/<name> ->
 # srpms/<NEVR>. Unlike git sources, SRPMs are heavily shared across minors, so
@@ -549,7 +548,7 @@ if [ -d "$srpms_dir/by-ocp" ]; then
       continue
     fi
     ocp_ver="$srpms_dir/by-ocp/$ver/"
-    pname="$(project_name srpms "$ver" "$s_keep")"
+    pname="$(project_name srpms "$ver" "$KEEP_PATCHES")"
     proj="$BUILD_DIR/$pname"
     mkdir -p "$proj"
     n=0

@@ -60,23 +60,23 @@ track_of() {
     printf '%s%s' "${core%.*}" "$tag"
 }
 
-# project_name <prefix> <version> <newline-separated-kept-list>
+# project_name <prefix> <version> <keep>
 #
-# OpenGrok project name for one kept patch. The newest kept patch of each track
-# is named after the track ("ocp-4.22", "srpms-4.22-el10"), everything older
-# keeps its patch ("ocp-4.22.25"). With the production keep-patches: 1 every
-# project is track-named, so a z-stream bump re-points the same project instead
-# of creating a new one -- OpenGrok then re-indexes only what changed rather than
-# building a fresh ~33G index and orphaning the old one (issue #53). The patch
-# itself is recorded in the project's _version.txt.
+# OpenGrok project name for one kept patch. With keep-patches: 1 (production)
+# each track holds exactly one patch, so the project is named after the track
+# ("ocp-4.22", "srpms-4.22-el10"): a z-stream bump re-points the same project
+# and OpenGrok re-indexes it in place, instead of building a fresh ~33G index
+# under a new name and orphaning the old one (issue #53). The patch itself is
+# recorded in the project's _version.txt.
+#
+# Any other keep (N > 1, or 0 = unlimited) keeps patch names ("ocp-4.22.25").
+# Naming only the newest after the track would rename the previous newest
+# to ocp-<patch> on every bump -- a full index of a new name on top of the
+# in-place re-index, worse than patch names throughout.
 project_name() {
-    local prefix="$1" ver="$2" kept="$3" track newest
-    track="$(track_of "$ver")"
-    newest="$(printf '%s\n' "$kept" | while IFS= read -r v; do
-        [ -n "$v" ] && [ "$(track_of "$v")" = "$track" ] && printf '%s\n' "$v"
-    done | sort -V | tail -n 1)"
-    if [ "$ver" = "$newest" ]; then
-        printf '%s-%s' "$prefix" "$track"
+    local prefix="$1" ver="$2" keep="$3"
+    if [ "$keep" = 1 ]; then
+        printf '%s-%s' "$prefix" "$(track_of "$ver")"
     else
         printf '%s-%s' "$prefix" "$ver"
     fi

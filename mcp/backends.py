@@ -7,6 +7,7 @@ confined to ROOTS via path validation.
 from __future__ import annotations
 
 import base64
+import html
 import json
 import os
 import re
@@ -574,6 +575,63 @@ def opengrok_up(timeout: float = 3.0) -> bool:
         return False
 
 
+_STALE_MAX_BYTES = 8 * 1024 * 1024   # don't read huge files just to check a hit
+
+
+def _project_version(project: str, cache: dict) -> str:
+    """The patch a staged project holds, from <OPENGROK_SRC>/<project>/_version.txt.
+
+    Patch-scoped projects are named after their minor (ocp-4.20, issue #53), so
+    the name alone no longer says which z-stream a hit came from. "" when the
+    project has no such file (operators-*, layered-*, or an older staging)."""
+    if project in cache:
+        return cache[project]
+    v = ""
+    if project and "/" not in project and not project.startswith("."):
+        try:
+            with open(os.path.join(OPENGROK_SRC, project, "_version.txt"), encoding="utf-8") as f:
+                v = f.readline().strip()
+        except OSError:
+            pass
+    cache[project] = v
+    return v
+
+
+def _norm_line(s: str) -> str:
+    return " ".join(html.unescape(s).split())
+
+
+def _is_stale(real: str, line: int, text: str, cache: dict) -> bool:
+    """True when an index hit's text is not on that line of the file any more.
+
+    A z-stream bump re-points ocp-<minor> at the new patch before OpenGrok has
+    re-indexed it, so for a while the index describes the previous patch while
+    realpath() lands on the new one (issue #53). Containment rather than
+    equality: OpenGrok may trim long lines. Unreadable or oversized files are
+    not judged (False); a file that is gone or too short is stale."""
+    want = _norm_line(text)
+    if line <= 0 or not want:
+        return False
+    if real not in cache:
+        lines = None
+        try:
+            safe_path(real)
+            if os.path.getsize(real) <= _STALE_MAX_BYTES:
+                with open(real, encoding="utf-8", errors="replace") as f:
+                    lines = f.read().splitlines()
+        except FileNotFoundError:
+            lines = []
+        except (OSError, ValueError):
+            lines = None
+        cache[real] = lines
+    lines = cache[real]
+    if lines is None:
+        return False
+    if line > len(lines):
+        return True
+    return want not in _norm_line(lines[line - 1])
+
+
 def opengrok_search(mode: str, query: str, projects: str | None = None,
                     max_results: int = 50, timeout: float = 20.0) -> dict:
     """mode: def | symbol | full | path. Returns {backend, count, results:[{path,
@@ -592,8 +650,11 @@ def opengrok_search(mode: str, query: str, projects: str | None = None,
     except Exception as e:
         return {"error": f"opengrok unreachable: {e}", "backend": "opengrok"}
     results: list[dict] = []
+    versions: dict = {}
+    files: dict = {}
     for fpath, hits in (data.get("results") or {}).items():
         real = os.path.realpath(OPENGROK_SRC + fpath)
+        version = _project_version(fpath.lstrip("/").split("/", 1)[0], versions)
         for h in hits:
             ln = h.get("lineNumber") or h.get("line_number") or 0
             try:
@@ -601,7 +662,12 @@ def opengrok_search(mode: str, query: str, projects: str | None = None,
             except (TypeError, ValueError):
                 ln = 0
             text = _TAG_RE.sub("", h.get("line", "")).strip()
-            results.append({"path": real, "opengrok_path": fpath, "line": ln, "text": text})
+            hit = {"path": real, "opengrok_path": fpath, "line": ln, "text": html.unescape(text)}
+            if version:
+                hit["version"] = version
+            if _is_stale(real, ln, text, files):
+                hit["stale"] = True
+            results.append(hit)
             if len(results) >= max_results:
                 break
         if len(results) >= max_results:
@@ -670,10 +736,13 @@ def zoekt_search(mode: str, query: str, project: str | None = None,
         return {"error": f"zoekt unreachable: {e}", "backend": "zoekt"}
     res_obj = data.get("Result") or {}
     results: list[dict] = []
+    versions: dict = {}
     for fobj in res_obj.get("Files") or []:
         repo = fobj.get("Repository", "")
         fname = fobj.get("FileName", "")
         real = _zoekt_resolve_path(repo, fname)
+        # Indexed from the staging tree, Repository is the OpenGrok project name.
+        version = "" if repo.startswith("sources-") else _project_version(repo, versions)
         lang = fobj.get("Language", "")
         for lm in fobj.get("LineMatches") or []:
             raw_line = lm.get("Line", "")
@@ -682,13 +751,16 @@ def zoekt_search(mode: str, query: str, project: str | None = None,
             except Exception:
                 text = str(raw_line).strip()
             ln = lm.get("LineNumber") or 0
-            results.append({
+            hit = {
                 "path": real,
                 "repository": repo,
                 "language": lang,
                 "line": ln,
                 "text": text,
-            })
+            }
+            if version:
+                hit["version"] = version
+            results.append(hit)
             if len(results) >= max_results:
                 break
         if len(results) >= max_results:
