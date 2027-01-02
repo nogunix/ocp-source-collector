@@ -577,3 +577,17 @@ class TestStaleEdgeCases:
         mock_urlopen.return_value = _og_body({"/ocp-4.20/gone/f.go": [{"lineNumber": 1, "line": "x"}]})
         (r,) = be.opengrok_search("full", "x")["results"]
         assert r["stale"] is True and r["version"] == "4.20.47"
+
+    def test_ellipsis_window_on_long_lines(self, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, ["a" * 200 + " foo bar baz " + "z" * 200])
+        f = str(tree / "server.go")
+        assert be._is_stale(f, 1, "&hellip;foo bar baz&hellip;", {}) is False
+        assert be._is_stale(f, 1, "...foo bar baz...", {}) is False
+        assert be._is_stale(f, 1, "&hellip;foo qux&hellip;", {}) is True
+
+    def test_missing_file_without_visible_project_is_not_judged(self, tmp_path, monkeypatch):
+        _staged_minor_project(tmp_path, monkeypatch, ["x"])
+        gone = str(tmp_path / "nowhere" / "f.go")
+        assert be._is_stale(gone, 1, "x", {}, None) is False
+        assert be._is_stale(gone, 1, "x", {}, str(tmp_path / "no-such-project")) is False
+        assert be._is_stale(gone, 1, "x", {}, os.path.join(be.OPENGROK_SRC, "ocp-4.20")) is True

@@ -601,14 +601,19 @@ def _norm_line(s: str) -> str:
     return " ".join(html.unescape(s).split())
 
 
-def _is_stale(real: str, line: int, text: str, cache: dict) -> bool:
+def _is_stale(real: str, line: int, text: str, cache: dict,
+              project_dir: str | None = None) -> bool:
     """True when an index hit's text is not on that line of the file any more.
 
     A z-stream bump re-points ocp-<minor> at the new patch before OpenGrok has
     re-indexed it, so for a while the index describes the previous patch while
     realpath() lands on the new one (issue #53). Containment rather than
-    equality: OpenGrok may trim long lines. Unreadable or oversized files are
-    not judged (False); a file that is gone or too short is stale."""
+    equality, piece by piece: OpenGrok cuts a long line down to a window around
+    the match and marks the cuts with an ellipsis. Unreadable or oversized
+    files are not judged (False); a file that is too short is stale, and so is
+    one that is gone while its project dir is still staged (<project_dir>).
+    Without a visible staging tree nothing can be told apart, so a missing
+    file is then not judged either."""
     want = _norm_line(text)          # OpenGrok's text is HTML: unescape it
     if line <= 0 or not want:
         return False
@@ -617,8 +622,9 @@ def _is_stale(real: str, line: int, text: str, cache: dict) -> bool:
         if not os.path.lexists(real):
             # A component the bump dropped: realpath() falls back into the
             # staging generation, outside the casket roots, so check this
-            # before safe_path() would turn it into "not judged".
-            lines = []
+            # before safe_path() would turn it into "not judged" -- but only
+            # when the project itself is visible here.
+            lines = [] if project_dir and os.path.isdir(project_dir) else None
         else:
             try:
                 safe_path(real)
@@ -638,7 +644,9 @@ def _is_stale(real: str, line: int, text: str, cache: dict) -> bool:
     if line > len(lines):
         return True
     # The file side is raw source: normalize whitespace only, never unescape.
-    return want not in " ".join(lines[line - 1].split())
+    have = " ".join(lines[line - 1].split())
+    pieces = [x.strip() for x in re.split(r"…|\.\.\.", want) if x.strip()]
+    return not all(x in have for x in pieces)
 
 
 def opengrok_search(mode: str, query: str, projects: str | None = None,
@@ -663,7 +671,9 @@ def opengrok_search(mode: str, query: str, projects: str | None = None,
     files: dict = {}
     for fpath, hits in (data.get("results") or {}).items():
         real = os.path.realpath(OPENGROK_SRC + fpath)
-        version = _project_version(fpath.lstrip("/").split("/", 1)[0], versions)
+        project = fpath.lstrip("/").split("/", 1)[0]
+        version = _project_version(project, versions)
+        project_dir = os.path.join(OPENGROK_SRC, project) if project else None
         for h in hits:
             ln = h.get("lineNumber") or h.get("line_number") or 0
             try:
@@ -674,7 +684,7 @@ def opengrok_search(mode: str, query: str, projects: str | None = None,
             hit = {"path": real, "opengrok_path": fpath, "line": ln, "text": html.unescape(text)}
             if version:
                 hit["version"] = version
-            if _is_stale(real, ln, text, files):
+            if _is_stale(real, ln, text, files, project_dir):
                 hit["stale"] = True
             results.append(hit)
             if len(results) >= max_results:
