@@ -60,6 +60,28 @@ track_of() {
     printf '%s%s' "${core%.*}" "$tag"
 }
 
+# project_name <prefix> <version> <keep>
+#
+# OpenGrok project name for one kept patch. With keep-patches: 1 (production)
+# each track holds exactly one patch, so the project is named after the track
+# ("ocp-4.22", "srpms-4.22-el10"): a z-stream bump re-points the same project
+# and OpenGrok re-indexes it in place, instead of building a fresh ~33G index
+# under a new name and orphaning the old one (issue #53). The patch itself is
+# recorded in the project's _version.txt.
+#
+# Any other keep (N > 1, or 0 = unlimited) keeps patch names ("ocp-4.22.25").
+# Naming only the newest after the track would rename the previous newest
+# to ocp-<patch> on every bump -- a full index of a new name on top of the
+# in-place re-index, worse than patch names throughout.
+project_name() {
+    local prefix="$1" ver="$2" keep="$3"
+    if [ "$keep" = 1 ]; then
+        printf '%s-%s' "$prefix" "$(track_of "$ver")"
+    else
+        printf '%s-%s' "$prefix" "$ver"
+    fi
+}
+
 # Strip a trailing "-<hex>" commit suffix (7-40 hex chars) from a dir name.
 strip_sha() { sed -E 's/-[0-9a-f]{7,40}$//'; }
 

@@ -68,6 +68,16 @@ echo "# track_of"
 [[ "$(track_of 4.20.32-extensions)" == "4.20-extensions" ]] \
     && pass "variant keeps its suffix" || bad "variant keeps its suffix"
 
+echo "# project_name — minor-named only under keep-patches: 1 (#53)"
+pn() {
+    local got; got="$(project_name "$2" "$3" "$4")"
+    [[ "$got" == "$5" ]] && pass "$1" || { bad "$1"; printf '       got=[%s] want=[%s]\n' "$got" "$5"; }
+}
+pn "keep=1: named after the minor" ocp 4.22.27 1 ocp-4.22
+pn "keep=1: a variant is its own track" srpms 4.22.22-el10 1 srpms-4.22-el10
+pn "keep=2: patch names, no rename churn on a bump" ocp 4.22.10 2 ocp-4.22.10
+pn "keep=0 (unlimited): patch names" srpms 4.22.22-extensions 0 srpms-4.22.22-extensions
+
 echo "# edge cases"
 caps "empty input" 2 "" ""
 caps "single version" 2 "4.22.5" "4.22.5"

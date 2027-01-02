@@ -73,7 +73,7 @@ def search_text(query: str, version: str = "", path: str = "",
     else Zoekt if up, else ripgrep), "opengrok", "zoekt", or "ripgrep". An
     explicit `path` always uses ripgrep and is fastest — narrow with a path
     from resolve_repo. OpenGrok/Zoekt cover indexed projects (`project` e.g.
-    "ocp-4.20.46", "operators-4.20", "layered-4.20"); ripgrep `path` stays
+    "ocp-4.20", "operators-4.20", "layered-4.20"); ripgrep `path` stays
     available for any tree."""
     return be.search_text(query, version or None, path or None, max_results,
                           ignore_case, engine, project or None)
@@ -85,7 +85,7 @@ def search_symbol(name: str, project: str = "", path: str = "",
     """Find where a symbol is DEFINED (OpenGrok 'def' or Zoekt 'sym:' — types,
     funcs, consts). engine: "auto" (OpenGrok if up, else Zoekt if up),
     "opengrok", or "zoekt". Covers indexed projects (`project` e.g.
-    "ocp-4.20.46", "operators-4.20", "layered-4.20"). When both search servers
+    "ocp-4.20", "operators-4.20", "layered-4.20"). When both search servers
     are down, pass `path` (from resolve_repo) for a scoped ripgrep
     approximation — whole-mount scans are refused (too slow)."""
     return be.search_symbol(name, project or None, path or None, engine)

@@ -471,3 +471,141 @@ class TestListComponentsOSError:
         monkeypatch.setattr("builtins.open", deny)
         result = be.list_components("4.20")
         assert [r for r in result if not r.get("submodule_of")] == []
+
+
+# ============================== version / stale on minor-named projects (#53)
+def _og_body(results):
+    import io
+    body = json.dumps({"results": results}).encode()
+    return MagicMock(__enter__=MagicMock(return_value=io.BytesIO(body)),
+                     __exit__=MagicMock(return_value=False))
+
+
+def _staged_minor_project(tmp_path, monkeypatch, lines):
+    """OPENGROK_SRC/ocp-4.20/{_version.txt, etcd -> /srv/sources-ocp4.20/git/etcd-abc}."""
+    srv = _setup_srv(tmp_path, monkeypatch)
+    tree = srv / "sources-ocp4.20" / "git" / "etcd-abc1234"
+    tree.mkdir(parents=True)
+    (tree / "server.go").write_text("\n".join(lines) + "\n")
+    og = tmp_path / "opengrok-src"
+    (og / "ocp-4.20").mkdir(parents=True)
+    (og / "ocp-4.20" / "_version.txt").write_text("4.20.47\n# staged from x\n")
+    os.symlink(tree, og / "ocp-4.20" / "etcd")
+    monkeypatch.setattr(be, "OPENGROK_SRC", str(og))
+    return tree
+
+
+class TestMinorNamedProjects:
+    @patch("urllib.request.urlopen")
+    def test_version_and_stale(self, mock_urlopen, tmp_path, monkeypatch):
+        _staged_minor_project(tmp_path, monkeypatch,
+                              ["package etcd", "if a < b {", "func New() {}"])
+        mock_urlopen.return_value = _og_body({"/ocp-4.20/etcd/server.go": [
+            {"lineNumber": 1, "line": "<b>package</b> etcd"},
+            {"lineNumber": 2, "line": "if a &lt; <b>b</b> {"},        # entities + tags
+            {"lineNumber": 3, "line": "func Old() {}"},              # previous patch's line
+            {"lineNumber": 9, "line": "past the end"},
+            {"lineNumber": 0, "line": "no line number"},
+        ]})
+        rs = be.opengrok_search("full", "x")["results"]
+        assert [r["version"] for r in rs] == ["4.20.47"] * 5
+        assert [r.get("stale", False) for r in rs] == [False, False, True, True, False]
+        assert rs[1]["text"] == "if a < b {"
+
+    @patch("urllib.request.urlopen")
+    def test_no_version_file_and_missing_file(self, mock_urlopen, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, ["x"])
+        os.makedirs(os.path.join(be.OPENGROK_SRC, "operators-4.20"))
+        os.symlink(tree, os.path.join(be.OPENGROK_SRC, "operators-4.20", "op"))
+        mock_urlopen.return_value = _og_body({
+            "/operators-4.20/op/server.go": [{"lineNumber": 1, "line": "x"}],
+            "/ocp-4.20/etcd/gone.go": [{"lineNumber": 1, "line": "x"}],
+        })
+        rs = {r["opengrok_path"]: r for r in be.opengrok_search("full", "x")["results"]}
+        assert "version" not in rs["/operators-4.20/op/server.go"]
+        assert "stale" not in rs["/operators-4.20/op/server.go"]
+        assert rs["/ocp-4.20/etcd/gone.go"]["stale"] is True
+
+    def test_project_version_rejects_paths(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(be, "OPENGROK_SRC", str(tmp_path))
+        (tmp_path / "_version.txt").write_text("nope\n")
+        assert be._project_version("", {}) == ""
+        assert be._project_version("../x", {}) == ""
+        assert be._project_version(".", {}) == ""
+
+    def test_oversized_file_not_judged(self, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, ["a"])
+        monkeypatch.setattr(be, "_STALE_MAX_BYTES", 1)
+        assert be._is_stale(str(tree / "server.go"), 1, "zzz", {}) is False
+
+    @patch("urllib.request.urlopen")
+    def test_zoekt_hits_carry_version(self, mock_urlopen, tmp_path, monkeypatch):
+        import base64
+        import io
+        _staged_minor_project(tmp_path, monkeypatch, ["package etcd"])
+        body = json.dumps({"Result": {"Files": [
+            {"Repository": "ocp-4.20", "FileName": "etcd/server.go",
+             "LineMatches": [{"Line": base64.b64encode(b"package etcd").decode(), "LineNumber": 1}]},
+            {"Repository": "sources-ocp4.20", "FileName": "git/etcd-abc1234/server.go",
+             "LineMatches": [{"Line": base64.b64encode(b"package etcd").decode(), "LineNumber": 1}]},
+        ]}}).encode()
+        mock_urlopen.return_value = MagicMock(__enter__=MagicMock(return_value=io.BytesIO(body)),
+                                              __exit__=MagicMock(return_value=False))
+        rs = be.zoekt_search("full", "package")["results"]
+        assert rs[0]["version"] == "4.20.47"
+        assert "version" not in rs[1]
+
+
+class TestStaleEdgeCases:
+    def test_entities_in_the_file_are_not_unescaped(self, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, ["x &amp; y"])
+        # OpenGrok escapes the raw "&amp;" once more
+        assert be._is_stale(str(tree / "server.go"), 1, "x &amp;amp; y", {}) is False
+
+    def test_form_feed_does_not_shift_lines(self, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, ["a \f b", "c", "target"])
+        assert be._is_stale(str(tree / "server.go"), 3, "target", {}) is False
+
+    def test_crlf_lines(self, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, [])
+        (tree / "w.txt").write_bytes(b"one\r\ntwo\r\n")
+        assert be._is_stale(str(tree / "w.txt"), 2, "two", {}) is False
+
+    @patch("urllib.request.urlopen")
+    def test_dropped_component_is_stale(self, mock_urlopen, tmp_path, monkeypatch):
+        _staged_minor_project(tmp_path, monkeypatch, ["x"])
+        mock_urlopen.return_value = _og_body({"/ocp-4.20/gone/f.go": [{"lineNumber": 1, "line": "x"}]})
+        (r,) = be.opengrok_search("full", "x")["results"]
+        assert r["stale"] is True and r["version"] == "4.20.47"
+
+    def test_ellipsis_window_on_long_lines(self, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, ["a" * 200 + " foo bar baz " + "z" * 200])
+        f = str(tree / "server.go")
+        assert be._is_stale(f, 1, "&hellip;foo bar baz&hellip;", {}) is False
+        assert be._is_stale(f, 1, "...foo bar baz...", {}) is False
+        assert be._is_stale(f, 1, "&hellip;foo qux&hellip;", {}) is True
+
+    def test_missing_file_without_visible_project_is_not_judged(self, tmp_path, monkeypatch):
+        _staged_minor_project(tmp_path, monkeypatch, ["x"])
+        gone = str(tmp_path / "nowhere" / "f.go")
+        assert be._is_stale(gone, 1, "x", {}, None) is False
+        assert be._is_stale(gone, 1, "x", {}, str(tmp_path / "no-such-project")) is False
+        assert be._is_stale(gone, 1, "x", {}, os.path.join(be.OPENGROK_SRC, "ocp-4.20")) is True
+
+    @patch("urllib.request.urlopen")
+    def test_version_read_once_per_project(self, mock_urlopen, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, ["x"])
+        (tree / "other.go").write_text("x\n")
+        mock_urlopen.return_value = _og_body({
+            "/ocp-4.20/etcd/server.go": [{"lineNumber": 1, "line": "x"}],
+            "/ocp-4.20/etcd/other.go": [{"lineNumber": 1, "line": "x"}],
+        })
+        rs = be.opengrok_search("full", "x")["results"]
+        assert [r["version"] for r in rs] == ["4.20.47", "4.20.47"]
+        # the second file of the project is served from the per-call cache
+        assert be._project_version("ocp-4.20", {"ocp-4.20": "cached"}) == "cached"
+
+    def test_dangling_symlink_in_casket_is_stale(self, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, ["x"])
+        os.symlink(tree / "missing.go", tree / "link.go")
+        assert be._is_stale(str(tree / "link.go"), 1, "x", {}) is True
