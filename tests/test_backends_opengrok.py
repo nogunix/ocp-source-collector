@@ -554,3 +554,26 @@ class TestMinorNamedProjects:
         rs = be.zoekt_search("full", "package")["results"]
         assert rs[0]["version"] == "4.20.47"
         assert "version" not in rs[1]
+
+
+class TestStaleEdgeCases:
+    def test_entities_in_the_file_are_not_unescaped(self, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, ["x &amp; y"])
+        # OpenGrok escapes the raw "&amp;" once more
+        assert be._is_stale(str(tree / "server.go"), 1, "x &amp;amp; y", {}) is False
+
+    def test_form_feed_does_not_shift_lines(self, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, ["a \f b", "c", "target"])
+        assert be._is_stale(str(tree / "server.go"), 3, "target", {}) is False
+
+    def test_crlf_lines(self, tmp_path, monkeypatch):
+        tree = _staged_minor_project(tmp_path, monkeypatch, [])
+        (tree / "w.txt").write_bytes(b"one\r\ntwo\r\n")
+        assert be._is_stale(str(tree / "w.txt"), 2, "two", {}) is False
+
+    @patch("urllib.request.urlopen")
+    def test_dropped_component_is_stale(self, mock_urlopen, tmp_path, monkeypatch):
+        _staged_minor_project(tmp_path, monkeypatch, ["x"])
+        mock_urlopen.return_value = _og_body({"/ocp-4.20/gone/f.go": [{"lineNumber": 1, "line": "x"}]})
+        (r,) = be.opengrok_search("full", "x")["results"]
+        assert r["stale"] is True and r["version"] == "4.20.47"

@@ -609,27 +609,36 @@ def _is_stale(real: str, line: int, text: str, cache: dict) -> bool:
     realpath() lands on the new one (issue #53). Containment rather than
     equality: OpenGrok may trim long lines. Unreadable or oversized files are
     not judged (False); a file that is gone or too short is stale."""
-    want = _norm_line(text)
+    want = _norm_line(text)          # OpenGrok's text is HTML: unescape it
     if line <= 0 or not want:
         return False
     if real not in cache:
         lines = None
-        try:
-            safe_path(real)
-            if os.path.getsize(real) <= _STALE_MAX_BYTES:
-                with open(real, encoding="utf-8", errors="replace") as f:
-                    lines = f.read().splitlines()
-        except FileNotFoundError:
+        if not os.path.lexists(real):
+            # A component the bump dropped: realpath() falls back into the
+            # staging generation, outside the casket roots, so check this
+            # before safe_path() would turn it into "not judged".
             lines = []
-        except (OSError, ValueError):
-            lines = None
+        else:
+            try:
+                safe_path(real)
+                if os.path.getsize(real) <= _STALE_MAX_BYTES:
+                    with open(real, encoding="utf-8", errors="replace", newline="") as f:
+                        # "\n" only: splitlines() also breaks on ^L, \v, U+2028
+                        # ... and would drift from OpenGrok's line numbers.
+                        lines = [ln.removesuffix("\r") for ln in f.read().split("\n")]
+            except FileNotFoundError:
+                lines = []
+            except (OSError, ValueError):
+                lines = None
         cache[real] = lines
     lines = cache[real]
     if lines is None:
         return False
     if line > len(lines):
         return True
-    return want not in _norm_line(lines[line - 1])
+    # The file side is raw source: normalize whitespace only, never unescape.
+    return want not in " ".join(lines[line - 1].split())
 
 
 def opengrok_search(mode: str, query: str, projects: str | None = None,
