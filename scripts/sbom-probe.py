@@ -53,7 +53,10 @@ def read_spec(spec):
 
 def skopeo(*args):
     auth = ["--authfile", AUTH] if os.path.exists(AUTH) else []
-    p = subprocess.run(["skopeo", args[0], *auth, *args[1:]], capture_output=True, timeout=300)
+    # --insecure-policy: registry.redhat.io's .sbom/.att tags are unsigned, so a
+    # signature-requiring policy.json rejects `copy`. We only parse them as JSON.
+    p = subprocess.run(["skopeo", "--insecure-policy", args[0], *auth, *args[1:]],
+                       capture_output=True, timeout=300)
     if p.returncode:
         err = p.stderr.decode(errors="replace").strip()
         if "manifest unknown" in err or "not found" in err:
